@@ -2,8 +2,8 @@
 
 The [release workflow](../.github/workflows/release.yml) uses the same
 Python Semantic Release and GitHub App flow as the sibling SDKs.
-The existing crates.io version 0.1.0 has no source tag in this repository.
-Do not tag the starter commit as that version.
+The first release from this repository was [v0.2.0](https://github.com/JSChronicles/onepassword-sdk/releases/tag/v0.2.0).
+Use that tag as the baseline until the next automated release.
 
 ## One-time setup
 
@@ -20,23 +20,17 @@ Do not tag the starter commit as that version.
 3. Confirm the [repository settings](GOVERNANCE.md) and required check names.
    Manual dispatch with an empty tag performs validation only.
 
-## First release from this repository
+## Validate a proposed release
 
-Until a version tag exists, the workflow validates the package and stops.
-For the first release, finalize the changelog date in a reviewed PR. From
-a clean checkout of that exact merged commit on main, run the
-[local checks](../README.md#local-checks) and confirm the version is available.
+Run the [local checks](../README.md#local-checks) and verify the package
+from a clean checkout.
 
 ```sh
-cargo publish --locked --dry-run --registry crates-io
+cargo package --locked
 ```
 
-When ready to publish, open **Actions → Release → Run workflow**, select
-`main` and enter `v0.2.0` in the first-release field. This explicitly requests
-tagging and publication. The workflow verifies the input against Cargo.toml,
-runs the checks and tags the validated main commit without a version bump.
-It creates the GitHub Release and publishes using the trusted publisher.
-A mismatched tag or an existing version tag blocks first-release mode.
+For GitHub validation, run the Release workflow with the initial tag field
+blank. First-release mode is disabled once version tags exist.
 
 ## Subsequent releases
 

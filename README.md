@@ -8,18 +8,13 @@ to 1Password cloud accounts and service account authentication are outside its s
 
 ## Quick start
 
-Use a local path while developing against this checkout from a sibling project.
+Install [onepassword-sdk](https://crates.io/crates/onepassword-sdk) and Tokio.
+See [docs.rs](https://docs.rs/onepassword-sdk) for the released API.
 
 ```toml
 [dependencies]
-onepassword-sdk = { path = "../onepassword-sdk" }
-tokio = { version = "1", features = ["macros", "rt"] }
-```
-
-After the first release from this repository, the registry dependency is
-
-```toml
 onepassword-sdk = "0.2.0"
+tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
 Set `OP_CONNECT_HOST` to the server root, for example `https://connect.example.org`
@@ -42,6 +37,26 @@ async fn main() -> Result<(), Error> {
     Ok(())
 }
 ```
+
+## Resolve a field reference
+
+The development version supports [1Password field references](https://developer.1password.com/docs/cli/secret-reference-syntax/)
+with the `items` feature. Use the local checkout until the next feature release.
+
+```rust
+let token = client.resolve_secret("op://Engineering/Deploy/API token").await?;
+let key = client.resolve_secret("op://Dev/Cloud/Production/Access key").await?;
+```
+
+Each component can be a name or ID. Matching ignores ASCII case and accepts
+letters, digits, spaces, hyphens, underscores and periods. Use IDs for other
+characters. Include the section to distinguish repeated field labels.
+Ambiguous matches fail. File attachments and query attributes are unsupported.
+
+Resolution lists accessible vaults, lists the selected vault's item summaries,
+then fetches one full item. For a single request, use `read_secret` with IDs.
+An unexpected item ID, conflicting vault ID or changed title during lookup
+returns `Error::LookupMismatch`. Treat reference strings as private metadata.
 
 ## Reuse across services
 
