@@ -666,3 +666,67 @@ async fn typed_drafts_and_unknown_values_round_trip() {
     assert_eq!(rows[0].id, "a");
     assert!(req.join().unwrap().line.contains("filter=title"));
 }
+#[test]
+fn shared_clients_support_async_tasks() {
+    fn shared<T: Send + Sync + Clone>() {}
+    shared::<Client>();
+    shared::<onepassword_sdk::OnePassword>();
+    #[cfg(feature = "oauth")]
+    shared::<onepassword_sdk::oauth::OAuthClient>();
+    #[cfg(any(feature = "users", feature = "events"))]
+    shared::<onepassword_sdk::AdminClient>();
+    #[cfg(feature = "partnership")]
+    shared::<onepassword_sdk::partnership::PartnershipClient>();
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn activity_stream_advances_by_actual_count() {
+    use futures_util::StreamExt;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let first = respond(&listener, "200 OK", br#"[{"id":"a"}]"#);
+        let last = respond(&listener, "200 OK", b"[]");
+        assert!(first.line.contains("limit=2&offset=0"));
+        assert!(last.line.contains("limit=2&offset=1"));
+    });
+    let client = Client::new(&host, "token").unwrap();
+    let mut pages = std::pin::pin!(client.activity_pages(std::num::NonZeroU32::new(2).unwrap()));
+    assert_eq!(pages.next().await.unwrap().unwrap().len(), 1);
+    assert!(pages.next().await.is_none());
+    handle.join().unwrap();
+}
+
+#[cfg(all(feature = "partnership", feature = "users"))]
+#[tokio::test]
+async fn credentials_stay_on_their_configured_hosts() {
+    let (connect, a) = mock_server("200 OK", b"[]");
+    let (admin, b) = mock_server("200 OK", br#"{"results":[]}"#);
+    let (billing, c) = mock_server(
+        "200 OK",
+        br#"{"customer_account_uid":"uid","status":"entitled"}"#,
+    );
+    let sdk = onepassword_sdk::OnePassword::builder()
+        .connect(&connect, "connect-token")
+        .admin(&admin, "account", "admin-token")
+        .billing(&billing, "partner-token")
+        .build()
+        .unwrap();
+    sdk.connect().unwrap().list_vaults(None).await.unwrap();
+    sdk.admin()
+        .unwrap()
+        .list_users(&Default::default())
+        .await
+        .unwrap();
+    sdk.billing().unwrap().get("uid").await.unwrap();
+    for (req, token) in [
+        (a, "connect-token"),
+        (b, "admin-token"),
+        (c, "partner-token"),
+    ] {
+        let headers = req.join().unwrap().headers;
+        assert_eq!(headers.matches("authorization:").count(), 1);
+        assert!(headers.contains(&format!("authorization: Bearer {token}")));
+    }
+}

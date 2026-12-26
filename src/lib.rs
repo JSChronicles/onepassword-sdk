@@ -52,9 +52,17 @@ mod transport;
 pub use error::Error;
 pub use transport::ClientConfig;
 use transport::RequestBuilder;
+use transport::json;
+#[cfg(any(
+    feature = "oauth",
+    feature = "partnership",
+    feature = "files",
+    feature = "items",
+    feature = "server"
+))]
+use transport::send;
 #[cfg(feature = "oauth")]
 use transport::server_root;
-use transport::{json, send};
 
 /// Vault metadata.
 #[derive(Deserialize)]
