@@ -41,9 +41,10 @@ A mismatched tag or an existing version tag blocks first-release mode.
 ## Subsequent releases
 
 On pushes to main, the preparation script checks the latest reachable version
-tag against Cargo.toml. Before 1.0, `feat`, `fix`, `perf` and `revert` bump the
-patch version. Breaking changes bump the minor version. Use conventional
-commit titles when squashing PRs. Review the parser settings before 1.0.
+tag against Cargo.toml. A `feat:` commit bumps the minor version (0.2.1 to 0.3.0).
+A `fix:`, `perf:` or `revert:` commit bumps the patch version. Before 1.0,
+breaking changes also bump the minor version. Preserve the Conventional
+Commit title when squashing PRs.
 
 The workflow updates Cargo.toml, Cargo.lock, the changelog and README dependency
 examples. It runs API compatibility checks against the last tag, Rust checks
