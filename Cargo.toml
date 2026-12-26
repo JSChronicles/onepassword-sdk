@@ -3,14 +3,14 @@ name = "onepassword-sdk"
 version = "0.3.0"
 edition = "2024"
 description = "Unofficial asynchronous Rust SDK for the 1Password Connect API"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/JSChronicles/onepassword-sdk"
 documentation = "https://docs.rs/onepassword-sdk"
 readme = "README.md"
 keywords = ["onepassword", "secrets", "connect", "sdk", "async"]
 categories = ["api-bindings", "asynchronous"]
 publish = ["crates-io"]
-include = ["src/**", "examples/**", "tests/**", "README.md", "LICENSE", "CHANGELOG.md", "Cargo.lock"]
+include = ["src/**", "examples/**", "tests/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "CHANGELOG.md", "Cargo.lock"]
 
 [package.metadata.docs.rs]
 all-features = true
