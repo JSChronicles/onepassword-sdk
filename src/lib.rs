@@ -79,13 +79,13 @@ impl fmt::Display for Error {
             Self::MissingValue => "field has no value",
             Self::InvalidReference => "invalid or unsupported Connect field reference",
             Self::LookupMismatch => "Connect response does not match the requested resource",
-            Self::InvalidHost => "expected an HTTPS Connect URL or loopback HTTP URL",
-            Self::InvalidToken => "invalid Connect token",
-            Self::InvalidId => "invalid Connect resource ID",
-            Self::Transport => "Connect transport failure",
-            Self::Http(status) => return write!(f, "Connect returned HTTP {status}"),
-            Self::Decode => "unexpected Connect response",
-            Self::Timeout => "Connect request timed out",
+            Self::InvalidHost => "expected an HTTPS 1Password URL or loopback HTTP URL",
+            Self::InvalidToken => "invalid 1Password token",
+            Self::InvalidId => "invalid 1Password resource ID",
+            Self::Transport => "1Password transport failure",
+            Self::Http(status) => return write!(f, "1Password returned HTTP {status}"),
+            Self::Decode => "unexpected 1Password response",
+            Self::Timeout => "1Password request timed out",
         })
     }
 }
@@ -144,6 +144,8 @@ macro_rules! redacted_debug {
     )+};
 }
 redacted_debug!(Client, Vault);
+#[cfg(feature = "oauth")]
+pub mod oauth;
 #[cfg(feature = "items")]
 redacted_debug!(Item, Field, Secret, Items<'_>);
 #[cfg(feature = "files")]
@@ -175,33 +177,56 @@ impl ClientConfig {
 
     /// Connect to a trusted server root using a raw Connect token.
     pub fn bearer(&self, host: &str, token: &str) -> Result<Client, Error> {
-        let base = Url::parse(host).map_err(|_| Error::InvalidHost)?;
-        let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(base.scheme() == "https" || (local && base.scheme() == "http"))
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err(Error::InvalidHost);
-        }
+        let base = server_root(host)?;
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(Error::InvalidToken);
         }
         let mut authorization =
             HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::InvalidToken)?;
         authorization.set_sensitive(true);
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("onepassword-sdk/", env!("CARGO_PKG_VERSION")))
-            .timeout(self.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let http = self.http()?;
         Ok(Client {
             http,
             base,
             authorization,
         })
     }
+}
+
+fn server_root(host: &str) -> Result<Url, Error> {
+    let base = Url::parse(host).map_err(|_| Error::InvalidHost)?;
+    let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(base.scheme() == "https" || (local && base.scheme() == "http"))
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err(Error::InvalidHost);
+    }
+    Ok(base)
+}
+
+impl ClientConfig {
+    fn http(&self) -> Result<reqwest::Client, Error> {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("onepassword-sdk/", env!("CARGO_PKG_VERSION")))
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(http)
+    }
+}
+
+fn validate_id(id: &str) -> Result<(), Error> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(Error::InvalidId);
+    }
+    Ok(())
 }
 
 /// Operations on accessible vaults.
@@ -253,19 +278,23 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder, Error> {
-        if path.iter().any(|id| {
-            id.is_empty()
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        }) {
-            return Err(Error::InvalidId);
+        for id in path {
+            validate_id(id)?;
         }
+        self.endpoint(method, &["v1"], path)
+    }
+
+    fn endpoint(
+        &self,
+        method: Method,
+        prefix: &[&str],
+        path: &[&str],
+    ) -> Result<RequestBuilder, Error> {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .map_err(|_| Error::InvalidHost)?
             .pop_if_empty()
-            .push("v1")
+            .extend(prefix)
             .extend(path);
         Ok(self
             .http

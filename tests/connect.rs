@@ -6,6 +6,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "oauth")]
+#[path = "connect/cloud.rs"]
+mod cloud;
+
 struct Request {
     line: String,
     headers: String,
@@ -13,10 +17,15 @@ struct Request {
 }
 
 fn server(status: &'static str, body: &'static [u8]) -> (Client, JoinHandle<Request>) {
+    let (host, handle) = mock_server(status, body);
+    (Client::new(&host, "test-token").unwrap(), handle)
+}
+
+fn mock_server(status: &'static str, body: &'static [u8]) -> (String, JoinHandle<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}/proxy/", listener.local_addr().unwrap());
     let handle = thread::spawn(move || respond(&listener, status, body));
-    (Client::new(&host, "test-token").unwrap(), handle)
+    (host, handle)
 }
 
 fn respond(listener: &TcpListener, status: &str, body: &[u8]) -> Request {

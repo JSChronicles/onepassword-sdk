@@ -2,7 +2,7 @@
 name = "onepassword-sdk"
 version = "0.3.0"
 edition = "2024"
-description = "Unofficial asynchronous Rust SDK for the 1Password Connect API"
+description = "Unofficial asynchronous Rust SDK for the 1Password Connect API and 1Password OAuth"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/JSChronicles/onepassword-sdk"
 documentation = "https://docs.rs/onepassword-sdk"
@@ -17,7 +17,8 @@ all-features = true
 
 [features]
 default = ["full", "cli"]
-full = ["items", "files", "server"]
+full = ["items", "files", "server", "oauth"]
+oauth = ["reqwest/form"]
 cli = ["dep:tokio"]
 items = []
 files = []
