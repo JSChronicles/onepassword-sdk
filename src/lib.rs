@@ -1,38 +1,298 @@
-//! Summaries for regional health events.
+//! Async access to a 1Password Connect server.
+//!
+//! ```no_run
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! use onepassword_sdk::Client;
+//! let client = Client::from_env()?;
+//! let vault = client.vaults().by_name("Engineering").await?;
+//! # #[cfg(feature = "items")]
+//! let login = client.items(&vault.id).by_title("Database").await?;
+//! # Ok(()) }
+//! ```
+//!
+//! Requests return [Error] on invalid input, transport failures, non-success
+//! status codes and malformed responses. Treat returned data as confidential.
+#![deny(missing_docs)]
 
-use std::collections::BTreeMap;
+use std::{fmt, time::Duration};
 
-/// Counts one event per region name, ignoring surrounding whitespace and blank lines.
-/// Results are ordered by region name.
-///
-/// ```
-/// use foundry_rust_template::count_events;
-///
-/// let counts = count_events("us-east-1\nus-east-1\n");
-/// assert_eq!(counts["us-east-1"], 2);
-/// ```
-pub fn count_events(input: &str) -> BTreeMap<&str, usize> {
-    let mut counts = BTreeMap::new();
-    for region in input.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        *counts.entry(region).or_default() += 1;
-    }
-    counts
+use reqwest::{
+    Method, RequestBuilder, Response, StatusCode, Url,
+    header::{AUTHORIZATION, HeaderValue},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+#[cfg(feature = "items")]
+mod items;
+#[cfg(feature = "items")]
+pub use items::{Field, Item, Items, Secret};
+#[cfg(feature = "files")]
+mod files;
+#[cfg(feature = "files")]
+pub use files::{File, Files};
+#[cfg(feature = "server")]
+mod server;
+#[cfg(feature = "server")]
+pub use server::Health;
+
+/// Failures omit request URLs, tokens and response bodies.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// A required environment variable is missing or not valid UTF-8.
+    Environment(&'static str),
+    /// No resource matched the exact name, title or field identifier.
+    NotFound,
+    /// More than one resource matched. Use a unique ID instead.
+    Ambiguous,
+    /// The requested field exists but has no value.
+    MissingValue,
+    /// The server URL is invalid or uses insecure remote HTTP.
+    InvalidHost,
+    /// The token is empty or contains invalid characters.
+    InvalidToken,
+    /// A resource ID is empty or contains unsupported characters.
+    InvalidId,
+    /// The HTTP client could not send the request or read the response.
+    Transport,
+    /// The server returned a non-success status.
+    Http(StatusCode),
+    /// The response does not match the expected schema.
+    Decode,
+    /// The request exceeded the time limit.
+    Timeout,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Environment(key) => return write!(f, "missing or invalid {key}"),
+            Self::NotFound => "no matching resource",
+            Self::Ambiguous => "multiple matches, use a unique ID",
+            Self::MissingValue => "field has no value",
+            Self::InvalidHost => "expected an HTTPS Connect URL or loopback HTTP URL",
+            Self::InvalidToken => "invalid Connect token",
+            Self::InvalidId => "invalid Connect resource ID",
+            Self::Transport => "Connect transport failure",
+            Self::Http(status) => return write!(f, "Connect returned HTTP {status}"),
+            Self::Decode => "unexpected Connect response",
+            Self::Timeout => "Connect request timed out",
+        })
+    }
+}
 
-    #[test]
-    fn ignores_empty_records() {
-        assert!(count_events(" \r\n\t\n").is_empty());
+impl std::error::Error for Error {}
+
+impl Error {
+    /// HTTP status, if the server returned a non-success response.
+    pub fn status(&self) -> Option<StatusCode> {
+        match self {
+            Self::Http(status) => Some(*status),
+            _ => None,
+        }
+    }
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else if error.is_decode() {
+            Self::Decode
+        } else {
+            Self::Transport
+        }
+    }
+}
+
+/// Vault metadata.
+#[derive(Deserialize)]
+pub struct Vault {
+    /// Vault identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Additional server properties such as contentVersion.
+    #[serde(flatten)]
+    pub metadata: Map<String, Value>,
+}
+
+/// Reusable Connect client. Clones share a connection pool.
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    base: Url,
+    authorization: HeaderValue,
+}
+
+macro_rules! redacted_debug {
+    ($($name:ty),+) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    )+};
+}
+redacted_debug!(Client, Vault);
+#[cfg(feature = "items")]
+redacted_debug!(Item, Field, Secret, Items<'_>);
+#[cfg(feature = "files")]
+redacted_debug!(File, Files<'_>);
+#[cfg(feature = "server")]
+redacted_debug!(Health);
+
+/// Reusable connection settings. Credentials are supplied at construction time.
+#[derive(Clone, Debug)]
+pub struct ClientConfig {
+    /// Overall request timeout, including the response body. Defaults to 30 seconds.
+    pub timeout: Duration,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl ClientConfig {
+    /// Read OP_CONNECT_HOST and OP_CONNECT_TOKEN once and build a client.
+    pub fn from_env(&self) -> Result<Client, Error> {
+        let read = |key: &'static str| std::env::var(key).map_err(|_| Error::Environment(key));
+        self.bearer(&read("OP_CONNECT_HOST")?, &read("OP_CONNECT_TOKEN")?)
     }
 
-    #[test]
-    fn groups_trimmed_names() {
-        assert_eq!(
-            count_events(" west \r\neast\nwest"),
-            BTreeMap::from([("east", 1), ("west", 2)])
-        );
+    /// Connect to a trusted server root using a raw Connect token.
+    pub fn bearer(&self, host: &str, token: &str) -> Result<Client, Error> {
+        let base = Url::parse(host).map_err(|_| Error::InvalidHost)?;
+        let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(base.scheme() == "https" || (local && base.scheme() == "http"))
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(Error::InvalidHost);
+        }
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Error::InvalidToken);
+        }
+        let mut authorization =
+            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::InvalidToken)?;
+        authorization.set_sensitive(true);
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("onepassword-sdk/", env!("CARGO_PKG_VERSION")))
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Client {
+            http,
+            base,
+            authorization,
+        })
     }
+}
+
+/// Operations on accessible vaults.
+#[derive(Debug, Clone, Copy)]
+pub struct Vaults<'a>(&'a Client);
+
+impl Vaults<'_> {
+    /// List every accessible vault.
+    pub async fn list(&self) -> Result<Vec<Vault>, Error> {
+        self.0.list_vaults(None).await
+    }
+
+    /// Fetch a vault by ID.
+    pub async fn get(&self, id: &str) -> Result<Vault, Error> {
+        self.0.get_vault(id).await
+    }
+
+    /// Find exactly one vault by its case-sensitive display name.
+    pub async fn by_name(&self, name: &str) -> Result<Vault, Error> {
+        let vaults = self.0.list_vaults(Some(name)).await?;
+        unique(vaults.into_iter().filter(|vault| vault.name == name))
+    }
+}
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Result<T, Error> {
+    let first = matches.next().ok_or(Error::NotFound)?;
+    if matches.next().is_some() {
+        Err(Error::Ambiguous)
+    } else {
+        Ok(first)
+    }
+}
+
+impl Client {
+    /// Supply the trusted server root (before /v1) and raw Connect access token.
+    /// Accepts HTTPS and loopback HTTP. Redirects are disabled.
+    pub fn new(host: &str, token: &str) -> Result<Self, Error> {
+        ClientConfig::default().bearer(host, token)
+    }
+
+    /// Read OP_CONNECT_HOST and OP_CONNECT_TOKEN with default settings.
+    pub fn from_env() -> Result<Self, Error> {
+        ClientConfig::default().from_env()
+    }
+
+    /// Access vault operations through this client's connection pool.
+    pub fn vaults(&self) -> Vaults<'_> {
+        Vaults(self)
+    }
+
+    fn request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder, Error> {
+        if path.iter().any(|id| {
+            id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }) {
+            return Err(Error::InvalidId);
+        }
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .map_err(|_| Error::InvalidHost)?
+            .pop_if_empty()
+            .push("v1")
+            .extend(path);
+        Ok(self
+            .http
+            .request(method, url)
+            .header(AUTHORIZATION, self.authorization.clone()))
+    }
+
+    /// List accessible vaults, optionally matching a name exactly.
+    pub async fn list_vaults(&self, name: Option<&str>) -> Result<Vec<Vault>, Error> {
+        let request = self.request(Method::GET, &["vaults"])?;
+        json(filtered(request, "name", name)).await
+    }
+
+    /// Fetch one vault by ID.
+    pub async fn get_vault(&self, vault: &str) -> Result<Vault, Error> {
+        json(self.request(Method::GET, &["vaults", vault])?).await
+    }
+}
+
+fn filtered(request: RequestBuilder, key: &str, term: Option<&str>) -> RequestBuilder {
+    match term {
+        Some(term) => request.query(&[("filter", format!("{key} eq {}", Value::from(term)))]),
+        None => request,
+    }
+}
+
+async fn send(request: RequestBuilder) -> Result<Response, Error> {
+    let response = request.send().await?;
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(Error::Http(response.status()))
+    }
+}
+
+async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
+    Ok(send(request).await?.json().await?)
 }

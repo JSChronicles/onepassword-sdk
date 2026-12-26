@@ -1,101 +1,160 @@
-# foundry-rust-template
+# onepassword-sdk
 
-[![Rust CI](https://github.com/JSChronicles/foundry-rust-template/actions/workflows/rust.yaml/badge.svg)](https://github.com/JSChronicles/foundry-rust-template/actions/workflows/rust.yaml)
+[![Rust CI](https://github.com/JSChronicles/onepassword-sdk/actions/workflows/rust.yaml/badge.svg)](https://github.com/JSChronicles/onepassword-sdk/actions/workflows/rust.yaml)
 
-<img src="images/logo.png" alt="Foundry" width="80">
+An unofficial async Rust client for the [1Password Connect API](https://developer.1password.com/docs/connect/api-reference/).
+It requires a running Connect server and a Connect access token. Direct sign-in
+to 1Password cloud accounts and service account authentication are outside its scope.
 
-A Rust 2024 starter with a command-line application, a small library and no
-third-party crates. The sample counts health events by region using a local
-file. You can run it without cloud credentials.
+## Quick start
+
+Use a local path while developing against this checkout from a sibling project.
+
+```toml
+[dependencies]
+onepassword-sdk = { path = "../onepassword-sdk" }
+tokio = { version = "1", features = ["macros", "rt"] }
+```
+
+After the first release from this repository, the registry dependency is
+
+```toml
+onepassword-sdk = "0.2.0"
+```
+
+Set `OP_CONNECT_HOST` to the server root, for example `https://connect.example.org`
+or `http://127.0.0.1:8080`. Omit the `/v1` suffix. Supply `OP_CONNECT_TOKEN`
+through your secret manager. Use a token scoped to the vaults and operations you need.
+
+```rust
+use onepassword_sdk::{Client, Error};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Error> {
+    let client = Client::from_env()?;
+    let vault = client.vaults().by_name("Engineering").await?;
+    let items = client.items(&vault.id);
+    let login = items.by_title("Database").await?;
+    let username = login.username()?;
+    let password = login.password()?;
+    // Pass these borrowed values to your database client. Keep the login alive.
+    let _credentials = (username, password);
+    Ok(())
+}
+```
+
+## Reuse across services
+
+Build one client at startup. Pass `&Client` to functions or clone the client
+for Tokio tasks. Clones share the connection pool. Use `Client::new(host, token)`
+for explicit credentials or `ClientConfig { timeout: Duration::from_secs(10) }.from_env()?`
+for a custom timeout.
+
+For automation, store stable IDs in configuration. Read the token in one
+request and expose it only when constructing the downstream client.
+
+```rust
+let token = client.read_secret(vault_id, item_id, "password").await?;
+let downstream = reqwest::Client::new()
+    .get("https://api.example.org/status")
+    .bearer_auth(token.expose());
+```
+
+The [consumer example](examples/use_token.rs) builds a request without sending
+the token anywhere. Set `OP_VAULT_ID`, `OP_ITEM_ID` and `OP_FIELD_ID`, then run `cargo run --locked --example use_token`.
+The returned `Secret` redacts debug output. Its plaintext is ordinary Rust
+string storage and is not automatically wiped.
+
+| Task | Call |
+| --- | --- |
+| List accessible vaults | `client.vaults().list().await?` |
+| Fetch one item by ID | `items.get(item_id).await?` |
+| Inspect a custom field | `login.field_by_label("API key")?.value.as_deref()` |
+| Create a login | `items.create_login(title, username, password).await?` |
+| Change only the title | `items.rename(item_id, title).await?` |
+| List attachments | `client.files(vault_id, item_id).list().await?` |
+| Download an attachment | `client.files(vault_id, item_id).download(file_id).await?` |
+
+Name and label lookups are exact and case-sensitive. They return `Error::NotFound`
+or `Error::Ambiguous` for zero or multiple matches. A title lookup lists summaries
+and fetches the unique full item in a second request. Read several fields from
+that item locally. Use `error.status()` to inspect server failures such as a 404.
+
+### PagerDuty and Artifactory
+
+In a service that uses both SDKs, load their credentials once at startup
+and reuse the resulting clients. This example assumes each token lives in a
+login's password field. Supply the appropriate field ID for other item types.
+Use a trusted JFrog URL and handle errors from all three SDKs.
+
+```rust
+let connect = onepassword_sdk::Client::from_env()?;
+let pd_token = connect.read_secret(vault_id, pagerduty_item, "password").await?;
+let pagerduty = pagerduty_sdk::Client::new(pd_token.expose())?;
+
+let jf_token = connect.read_secret(vault_id, artifactory_item, "password").await?;
+let artifactory = artifactory_sdk::ClientConfig::default()
+    .bearer(jfrog_url, jf_token.expose())?;
+```
+
+Rebuild the downstream clients when credentials rotate. The SDK does not
+cache secrets between reads.
 
 ## Run the CLI
 
-Install [Rust with rustup](https://rustup.rs/). The [toolchain file](rust-toolchain.toml)
-selects stable Rust with rustfmt and Clippy.
+Both the CLI and the [example](examples/list_vaults.rs) print vault names and IDs.
+Only run them where that metadata can be displayed safely.
 
 ```sh
-cargo run --locked -- regions.txt
+cargo run --locked -- --help
+cargo run --locked -- vaults
+cargo run --locked --example list_vaults
 ```
 
-Each nonblank line in [regions.txt](regions.txt) represents one event. The
-program trims surrounding whitespace and prints each region in sorted order.
+## Features
 
-```text
-us-east-1 1
-us-west-2 2
-```
-
-Use `cargo run -- --help` for usage. An unreadable file exits with code 1.
-Missing or extra arguments exit with code 2.
-
-## Library examples
-
-Both examples use [count_events](src/lib.rs) directly and run without credentials.
-
-- [Region lookup](examples/region_lookup.rs) counts events from a string and
-  prints zero for a requested region with no events.
-- [Repeated events](examples/repeated_events.rs) embeds the sample file at
-  compile time and prints only regions with more than one event.
-
-```sh
-cargo run --locked --example region_lookup
-cargo run --locked --example repeated_events
-```
-
-## Rust project files
-
-| File | What it controls |
+| Feature | Operations |
 | --- | --- |
-| [Cargo.toml](Cargo.toml) | Package metadata, Rust edition, dependency requirements and lint rules. Edit this file to change project settings. |
-| [Cargo.lock](Cargo.lock) | Exact package versions selected by Cargo. Commit this generated file. Use `--locked` to catch builds that would change it. |
-| [rust-toolchain.toml](rust-toolchain.toml) | The compiler channel and components rustup selects for this directory. This template follows stable Rust with rustfmt and Clippy. |
+| Always available | List vaults with an optional exact name filter and fetch a vault by ID |
+| `items` | List summaries, get full items, create, replace, patch and delete |
+| `files` | List attachments, inspect file details and download bytes |
+| `server` | Heartbeat, health, Prometheus metrics and paginated API activity |
+| `full` | Enables items, files and server |
+| `cli` | Builds the vault listing command |
 
-## Start a project
+Defaults enable `full` and `cli`. To read vaults and work with items only, use
 
-1. Use this template on GitHub or copy its files into a new repository.
-2. Replace `foundry-rust-template` with your package name and
-   `foundry_rust_template` with its underscore form in source and doctests.
-   Update the owner in the badge, issue links and [CODEOWNERS](CODEOWNERS).
-3. Edit the description and license details in [Cargo.toml](Cargo.toml).
-   Run `cargo check` to refresh Cargo.lock and commit it. Publishing is disabled by default.
-4. Replace the example in [main.rs](src/main.rs) and [lib.rs](src/lib.rs),
-   the [library examples](examples/), sample file and [CLI tests](tests/cli.rs). Keep argument parsing and
-   file access in the binary so the library stays easy to test.
-5. Review [security reporting](docs/SECURITY.md) and [repository setup](docs/GOVERNANCE.md).
+```toml
+[dependencies.onepassword-sdk]
+version = "0.2.0"
+default-features = false
+features = ["items"]
+```
 
-## Releases
+Reuse one client across requests. Requests time out after 30 seconds and
+never follow redirects. HTTP is restricted to localhost, 127.0.0.1 and ::1.
+Match `Error::Http(status)` for server failures. Error messages omit response bodies.
+SDK model debug output is redacted. Individual fields, serialized items,
+activity JSON and downloaded bytes can expose secrets. Avoid logging them.
 
-The [Google Release Please workflow](.github/workflows/release.yml) is opt-in. Follow
-the [publishing guide](docs/RELEASING.md) for the first upload and one-time
-GitHub and crates.io settings. After setup, review and merge the release PR
-to publish, tag the version and create a GitHub Release.
+Use `get_item` before `update_item` because a replacement can discard fields
+missing from a list summary. Prefer `patch_item` for small edits. File downloads
+are buffered in memory.
 
 ## Local checks
+
+Install stable Rust with rustup. Tests use local loopback servers and synthetic
+data. No Connect credentials are required.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
+cargo test --locked --no-default-features
 cargo doc --locked --all-features --no-deps
 cargo build --locked --release
 ```
 
-Run `cargo fmt --all` to apply formatting. The [CI workflow](.github/workflows/rust.yaml)
-also treats rustdoc warnings as errors. To run formatting and Clippy on each
-commit, install [prek](https://github.com/j178/prek) and run these commands
-from the repository root. The hooks are defined in [prek.toml](prek.toml).
-
-```sh
-prek install
-prek run --all-files
-```
-
-Run `cargo test --locked --all-features` separately before opening a pull request.
-
-## Conventions
-
-Use `snake_case` for modules and functions, `UpperCamelCase` for types and
-`SCREAMING_SNAKE_CASE` for constants. Use `cargo add` to add dependencies
-and review both manifest and lockfile changes.
-
-[Contributing](docs/CONTRIBUTING.md) · [Support](docs/SUPPORT.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+Run `prek install` to enable local formatting and lint hooks.
+See the [repository setup](docs/GOVERNANCE.md), [release guide](docs/RELEASING.md),
+[security policy](docs/SECURITY.md), [changelog](CHANGELOG.md) and [MIT license](LICENSE).

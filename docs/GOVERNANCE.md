@@ -1,16 +1,25 @@
 # Repository setup
 
-Maintainers in [CODEOWNERS](../CODEOWNERS) review changes. Give owners write
-access and configure the main branch to require review and a passing Rust check.
+Keep the default branch on `main`. Give [code owners](../CODEOWNERS) write
+access. Require reviewed pull requests and the Rust `check` job before merging.
+Block branch deletion and force pushes. Enable private vulnerability reporting.
 
-Before sharing a new project, enable private vulnerability reporting and
-review [Dependabot](../.github/dependabot.yml). It groups monthly Cargo and
-GitHub Actions updates. Create the configured dependency labels.
+Create these labels before setting the Actions variable `ENABLE_PR_LABELER=true`.
 
-To enable automatic PR labels, create the labels listed in
-[labeler.yml](../.github/labeler.yml), then set the Actions repository variable
-`ENABLE_PR_LABELER` to `true`. The workflow reads branch names and uses the
-base repository configuration.
+- `Type: Breaking change`, `Type: Feature`, `Type: Bug`
+- `Deprecation`, `Type: Maintenance`, `Type: Documentation`
 
-To distribute this repository as a GitHub template, enable **Template repository**
-in the repository's general settings.
+The [labeler](../.github/labeler.yml) matches branch prefixes using the base
+branch configuration. It runs without checking out pull request code.
+
+Create `dependencies`, `github-actions`, `rust` and `cargo` for the monthly
+[Dependabot groups](../.github/dependabot.yml). The auto-update workflow requests
+approval and squash auto-merge for minor and patch updates. This requires
+auto-merge, squash merging and Actions PR approvals to be allowed. If the
+Dependabot token is read-only, maintainers must review and merge manually.
+
+Run `actionlint` and `gh actions-lock --verify` on workflow changes.
+Regenerate [actions.lock](../.github/workflows/actions.lock) with
+`gh actions-lock` after updating action versions.
+
+Follow [release setup](RELEASING.md) before tagging the first SDK release.

@@ -1,72 +1,54 @@
-# Publishing a single crate
+# Publishing onepassword-sdk
 
-Release automation is off by default. Leave `publish = false` and the
-`ENABLE_RELEASE_PLEASE` variable unset for private projects and the template.
+The [release workflow](../.github/workflows/release.yml) uses the same
+Python Semantic Release and GitHub App flow as the sibling SDKs.
+The existing crates.io version 0.1.0 has no source tag in this repository.
+Do not tag the starter commit as that version.
 
-## First publication
+## One-time setup
 
-1. Rename the crate and update the README, license files and description.
-   In the existing `[package]` section, set `repository` to your GitHub URL,
-   set `readme = "README.md"` and replace `publish = false` with
-   `publish = ["crates-io"]`. Match the initial version in
-   `.release-please-manifest.json` and CHANGELOG.md to Cargo.toml.
-2. Run `cargo check` to refresh Cargo.lock. Commit the changes, merge them to
-   main and wait for CI. From that clean commit, run the
-   [local checks](../README.md#local-checks) and inspect `cargo package --list`.
-   Check for secrets, private data and missing files.
-3. Verify your email on crates.io and create a short-lived token with
-   **Publish new crates**. Paste it at the Cargo prompt. Keep it out of GitHub.
-   For version 0.1.0, run these commands one at a time. Stop on any failure.
-   Uploads are public and versions cannot be overwritten.
+1. Install the `python-release-bot` GitHub App for this repository with
+   Contents write permission. Configure Actions secrets
+   `PYTHON_RELEASE_BOT_CLIENT_ID` and `PYTHON_RELEASE_BOT_PRIVATE_KEY`.
+   Allow only this App to bypass rules that would prevent its atomic release
+   commit and tag push. Protect published tags from deletion and updates.
+2. Create the GitHub environment `crates-io` and restrict deployments to
+   `main`. Configure the crate's trusted publisher for
+   `JSChronicles/onepassword-sdk`, workflow `release.yml`, environment
+   `crates-io`. The publish job exchanges GitHub OIDC identity for a temporary
+   token. Enable immutable GitHub Releases where available.
+3. Confirm the [repository settings](GOVERNANCE.md) and required check names.
+   Manual dispatch with an empty tag performs validation only.
 
-   ```sh
-   cargo login --registry crates-io
-   cargo publish --locked --dry-run --registry crates-io
-   cargo publish --locked --registry crates-io
-   git tag -a v0.1.0 -m "Release v0.1.0"
-   git push origin v0.1.0
-   gh release create v0.1.0 --verify-tag --generate-notes
-   ```
+## First release from this repository
 
-4. Revoke the temporary token on crates.io and run
-   `cargo logout --registry crates-io` to clear the local credential.
+Until a version tag exists, the workflow validates the package and stops.
+For the first release, finalize the changelog date in a reviewed PR. From
+a clean checkout of that exact merged commit on main, run the
+[local checks](../README.md#local-checks) and confirm the version is available.
 
-## Enable automated releases
+```sh
+cargo publish --locked --dry-run --registry crates-io
+```
 
-1. In GitHub **Settings → Actions → General**, allow GitHub Actions to create
-   and approve pull requests. The workflow only opens and updates PRs.
-2. In **Settings → Environments**, create `crates-io`. Select **Selected branches
-   and tags** and allow only the branch `main`. Limit who can push to main and
-   review changes to release workflows.
-3. In the published crate's **Settings → Trusted Publishing**, add GitHub.
-   Enter your repository owner, repository name, workflow filename `release.yml`
-   and environment `crates-io`. No crates.io secret is needed.
-4. In GitHub **Settings → Secrets and variables → Actions → Variables**, set
-   the repository variable `ENABLE_RELEASE_PLEASE` to `true`. Use **Actions →
-   Release → Run workflow** on main for a validation-only run.
+When ready to publish, open **Actions → Release → Run workflow**, select
+`main` and enter `v0.2.0` in the first-release field. This explicitly requests
+tagging and publication. The workflow verifies the input against Cargo.toml,
+runs the checks and tags the validated main commit without a version bump.
+It creates the GitHub Release and publishes using the trusted publisher.
+A mismatched tag or an existing version tag blocks first-release mode.
 
 ## Subsequent releases
 
-Google Release Please updates a release PR on pushes to `main`. It manages
-Cargo.toml, Cargo.lock, CHANGELOG.md and the version in
-`.release-please-manifest.json`. Keep these versions in sync.
+On pushes to main, the preparation script checks the latest reachable version
+tag against Cargo.toml. Before 1.0, `feat`, `fix`, `perf` and `revert` bump the
+patch version. Breaking changes bump the minor version. Use conventional
+commit titles when squashing PRs. Review the parser settings before 1.0.
 
-| Conventional Commit | Before 1.0 | From 1.0 |
-| --- | --- | --- |
-| `fix:`, `perf:`, `revert:` | Patch | Patch |
-| `feat:` | Patch | Minor |
-| `feat!:` or a `BREAKING CHANGE:` footer | Minor | Major |
+The workflow updates Cargo.toml, Cargo.lock, the changelog and README dependency
+examples. It runs API compatibility checks against the last tag, Rust checks
+and a publish dry run. The bot pushes the verified release commit and tag
+atomically. GitHub release creation precedes trusted publishing.
 
-Ordinary `docs:`, `chore:`, `ci:` and `test:` commits alone do not trigger a
-release. Review the full change history and mark breaking changes explicitly.
-The workflow checks proposed versions against the previous tag with
-`cargo-semver-checks`. A compatibility failure blocks the release. Correct
-the PR before merging. GitHub may require approval to run bot PR checks.
-
-Merge the reviewed release PR to create the GitHub Release and tag after
-validation. Only a newly created release can publish its tagged commit
-through crates.io Trusted Publishing. Manual runs only validate.
-
-If the upload fails after tagging, verify the version is absent on crates.io
-and use **Re-run failed jobs** on that run to retry the publish job with
-the original outputs. Do not move the tag or rerun the entire workflow.
+If publishing fails after tagging, check the registry before retrying the
+failed job. Preserve the tag and release commit. Never reuse a published version.

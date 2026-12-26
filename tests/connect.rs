@@ -1,0 +1,370 @@
+use onepassword_sdk::{Client, Error};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+struct Request {
+    line: String,
+    headers: String,
+    body: Vec<u8>,
+}
+
+fn server(status: &'static str, body: &'static [u8]) -> (Client, JoinHandle<Request>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}/proxy/", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || respond(&listener, status, body));
+    (Client::new(&host, "test-token").unwrap(), handle)
+}
+
+fn respond(listener: &TcpListener, status: &str, body: &[u8]) -> Request {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let mut lines = reader.by_ref().lines().map(Result::unwrap);
+    let line = lines.next().unwrap();
+    let headers = lines
+        .take_while(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let len = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap_or("0")
+        .parse()
+        .unwrap();
+    let mut payload = vec![0; len];
+    reader.read_exact(&mut payload).unwrap();
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+    Request {
+        line,
+        headers,
+        body: payload,
+    }
+}
+
+#[tokio::test]
+async fn invalid_configuration_and_path_segments_fail_locally() {
+    for host in [
+        "http://example.org",
+        "https://user:pass@example.org",
+        "file:///foo",
+        "https://example.org/?key=abc",
+    ] {
+        assert!(matches!(
+            Client::new(host, "token"),
+            Err(Error::InvalidHost)
+        ));
+    }
+    for token in ["", " ", "token\r\nfoo"] {
+        assert!(matches!(
+            Client::new("https://example.org", token),
+            Err(Error::InvalidToken)
+        ));
+    }
+    let client = Client::new("https://example.org", "secret").unwrap();
+    for id in ["", "..", "a/b", "%2f", "a?b"] {
+        assert!(matches!(client.get_vault(id).await, Err(Error::InvalidId)));
+    }
+}
+
+#[tokio::test]
+async fn vault_filter_auth_and_redaction() {
+    let (client, request) = server(
+        "200 OK",
+        br#"[{"id":"v","name":"private","contentVersion":5}]"#,
+    );
+    assert!(!format!("{client:?}").contains("test-token"));
+    let vaults = client.list_vaults(Some("A & B")).await.unwrap();
+    assert_eq!(vaults[0].metadata["contentVersion"], 5);
+    assert!(!format!("{vaults:?}").contains("private"));
+    let request = request.join().unwrap();
+    assert_eq!(
+        request.line,
+        "GET /proxy/v1/vaults?filter=name+eq+%22A+%26+B%22 HTTP/1.1"
+    );
+    assert!(request.headers.contains("authorization: Bearer test-token"));
+    assert!(request.body.is_empty());
+}
+
+#[tokio::test]
+async fn redirects_and_error_payloads_are_never_forwarded() {
+    for status in [
+        "401 Unauthorized",
+        "302 Found\r\nLocation: /other",
+        "200 OK",
+    ] {
+        let (client, request) = server(status, b"secret response");
+        let error = client.get_vault("v").await.unwrap_err();
+        request.join().unwrap();
+        assert!(!format!("{error:?} {error}").contains("secret"));
+        if status.starts_with("200") {
+            assert!(matches!(error, Error::Decode));
+        } else {
+            assert!(matches!(error,Error::Http(code) if status.starts_with(code.as_str())));
+        }
+    }
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn item_round_trip_preserves_fields_and_extensions() {
+    use serde_json::{Value, json};
+    let body = br#"{"id":"i","title":"private","category":"LOGIN","vault":{"id":"v"},"fields":[{"id":"p","type":"CONCEALED","value":"secret","custom":true}]}"#;
+    let (client, request) = server("200 OK", body);
+    let item = client.get_item("v", "i").await.unwrap();
+    assert_eq!(
+        request.join().unwrap().line,
+        "GET /proxy/v1/vaults/v/items/i HTTP/1.1"
+    );
+    assert_eq!(item.fields[0].value.as_deref(), Some("secret"));
+    assert!(!format!("{item:?} {:?}", item.fields).contains("secret"));
+    for method in ["POST", "PUT", "PATCH"] {
+        let (client, request) = server("200 OK", body);
+        let original: Value = serde_json::from_slice(body).unwrap();
+        let patch = [json!({"op":"replace","path":"/favorite","value":true})];
+        let (suffix, expected) = match method {
+            "POST" => {
+                client.create_item("v", &original).await.unwrap();
+                ("", original)
+            }
+            "PUT" => {
+                client.update_item("v", &item).await.unwrap();
+                ("/i", original)
+            }
+            _ => {
+                client.patch_item("v", "i", &patch).await.unwrap();
+                ("/i", json!(patch))
+            }
+        };
+        let request = request.join().unwrap();
+        assert_eq!(
+            request.line,
+            format!("{method} /proxy/v1/vaults/v/items{suffix} HTTP/1.1")
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            expected
+        );
+    }
+    let (client, request) = server("204 No Content", b"");
+    client.delete_item("v", "i").await.unwrap();
+    assert_eq!(
+        request.join().unwrap().line,
+        "DELETE /proxy/v1/vaults/v/items/i HTTP/1.1"
+    );
+}
+
+#[cfg(feature = "files")]
+#[tokio::test]
+async fn file_download_is_binary() {
+    let (client, request) = server("200 OK", b"\xff\0");
+    assert_eq!(
+        client.download_file("v", "i", "f").await.unwrap(),
+        b"\xff\0"
+    );
+    assert_eq!(
+        request.join().unwrap().line,
+        "GET /proxy/v1/vaults/v/items/i/files/f/content HTTP/1.1"
+    );
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn server_health_is_public_but_activity_is_authenticated() {
+    let (client, request) = server("200 OK", br#"{"name":"Connect","version":"1"}"#);
+    assert_eq!(client.health().await.unwrap().version, "1");
+    let request = request.join().unwrap();
+    assert_eq!(request.line, "GET /proxy/health HTTP/1.1");
+    assert!(!request.headers.contains("authorization"));
+    let (client, request) = server("200 OK", b"[]");
+    assert!(client.activity(10, 20).await.unwrap().is_empty());
+    let request = request.join().unwrap();
+    assert_eq!(
+        request.line,
+        "GET /proxy/v1/activity?limit=10&offset=20 HTTP/1.1"
+    );
+    assert!(request.headers.contains("authorization: Bearer test-token"));
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn item_summaries_need_no_secret_fields() {
+    let (client, request) = server(
+        "200 OK",
+        br#"[{"id":"i","category":"LOGIN","title":"Test"}]"#,
+    );
+    let items = client.list_items("v", Some("Test")).await.unwrap();
+    assert!(items[0].fields.is_empty());
+    assert_eq!(
+        request.join().unwrap().line,
+        "GET /proxy/v1/vaults/v/items?filter=title+eq+%22Test%22 HTTP/1.1"
+    );
+}
+
+#[cfg(feature = "files")]
+#[tokio::test]
+async fn inline_files_are_opt_in() {
+    let (client, request) = server("200 OK", br#"[{"id":"f","name":"a","size":1}]"#);
+    let files = client.list_files("v", "i", false).await.unwrap();
+    assert!(files[0].content.is_none());
+    assert_eq!(
+        request.join().unwrap().line,
+        "GET /proxy/v1/vaults/v/items/i/files?inline_files=false HTTP/1.1"
+    );
+    let (client, request) = server(
+        "200 OK",
+        br#"{"id":"f","name":"a","size":1,"content":"YQ=="}"#,
+    );
+    let file = client.get_file("v", "i", "f", true).await.unwrap();
+    assert_eq!(file.content.as_deref(), Some("YQ=="));
+    assert!(!format!("{file:?}").contains("YQ=="));
+    assert_eq!(
+        request.join().unwrap().line,
+        "GET /proxy/v1/vaults/v/items/i/files/f?inline_files=true HTTP/1.1"
+    );
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn probes_omit_authorization_and_version_prefix() {
+    let (client, request) = server("200 OK", b".");
+    client.heartbeat().await.unwrap();
+    let request = request.join().unwrap();
+    assert_eq!(request.line, "GET /proxy/heartbeat HTTP/1.1");
+    assert!(!request.headers.contains("authorization"));
+    let (client, request) = server("200 OK", b"count 1\n");
+    assert_eq!(client.metrics().await.unwrap(), "count 1\n");
+    let request = request.join().unwrap();
+    assert_eq!(request.line, "GET /proxy/metrics HTTP/1.1");
+    assert!(!request.headers.contains("authorization"));
+}
+
+#[tokio::test]
+async fn vault_lookup_rejects_missing_and_ambiguous_matches() {
+    let (client, request) = server("200 OK", br#"[{"id":"a","name":"dev"}]"#);
+    assert!(matches!(
+        client.vaults().by_name("Dev").await,
+        Err(Error::NotFound)
+    ));
+    request.join().unwrap();
+    let (client, request) = server(
+        "200 OK",
+        br#"[{"id":"a","name":"Dev"},{"id":"b","name":"Dev"}]"#,
+    );
+    assert!(matches!(
+        client.vaults().by_name("Dev").await,
+        Err(Error::Ambiguous)
+    ));
+    request.join().unwrap();
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn scoped_lookup_fetches_one_full_login_and_reads_fields_locally() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let vault = respond(&listener, "200 OK", br#"[{"id":"v","name":"Dev"}]"#);
+        let list = respond(
+            &listener,
+            "200 OK",
+            br#"[{"id":"i","title":"DB","category":"LOGIN"}]"#,
+        );
+        let login = respond(
+            &listener,
+            "200 OK",
+            br#"{"id":"i","title":"DB","category":"LOGIN","fields":[
+            {"id":"username","type":"STRING","value":"user","label":"custom"},
+            {"id":"p","purpose":"PASSWORD","type":"CONCEALED","value":"secret","label":"custom"}
+        ]}"#,
+        );
+        [vault.line, list.line, login.line]
+    });
+    let config = onepassword_sdk::ClientConfig {
+        timeout: Duration::from_secs(5),
+    };
+    let client = config.bearer(&host, "test-token").unwrap();
+    let vault = client.vaults().by_name("Dev").await.unwrap();
+    let login = client.items(&vault.id).by_title("DB").await.unwrap();
+    assert_eq!(login.username().unwrap(), "user");
+    assert_eq!(login.password().unwrap(), "secret");
+    assert_eq!(login.field("p").unwrap().kind, "CONCEALED");
+    assert!(matches!(
+        login.field_by_label("custom"),
+        Err(Error::Ambiguous)
+    ));
+    assert_eq!(
+        handle.join().unwrap(),
+        [
+            "GET /v1/vaults?filter=name+eq+%22Dev%22 HTTP/1.1",
+            "GET /v1/vaults/v/items?filter=title+eq+%22DB%22 HTTP/1.1",
+            "GET /v1/vaults/v/items/i HTTP/1.1",
+        ]
+    );
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn secret_reads_are_redacted_and_distinguish_absence() {
+    let body = br#"{"id":"i","title":"DB","category":"LOGIN","fields":[
+        {"id":"p","type":"CONCEALED","value":"private"},
+        {"id":"empty","type":"STRING"}
+    ]}"#;
+    let (client, request) = server("200 OK", body);
+    let token = client.read_secret("v", "i", "p").await.unwrap();
+    assert!(!format!("{token:?}").contains("private"));
+    assert_eq!(token.expose(), "private");
+    assert_eq!(token.into_inner(), "private");
+    assert_eq!(
+        request.join().unwrap().line,
+        "GET /proxy/v1/vaults/v/items/i HTTP/1.1"
+    );
+    for id in ["empty", "missing"] {
+        let (client, request) = server("200 OK", body);
+        let error = client.read_secret("v", "i", id).await.unwrap_err();
+        assert!(matches!(
+            (id, error),
+            ("empty", Error::MissingValue) | ("missing", Error::NotFound)
+        ));
+        request.join().unwrap();
+    }
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn scoped_writes_send_login_and_minimal_title_patch() {
+    use serde_json::{Value, json};
+    let body = br#"{"id":"i","title":"DB","category":"LOGIN"}"#;
+    let (client, request) = server("200 OK", body);
+    client
+        .items("v")
+        .create_login("DB", "user", "secret")
+        .await
+        .unwrap();
+    let request = request.join().unwrap();
+    assert_eq!(request.line, "POST /proxy/v1/vaults/v/items HTTP/1.1");
+    let sent: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(sent["vault"]["id"], "v");
+    assert_eq!(sent["fields"][0]["purpose"], "USERNAME");
+    assert_eq!(sent["fields"][1]["type"], "CONCEALED");
+    assert_eq!(sent["fields"][1]["value"], "secret");
+    let (client, request) = server("200 OK", body);
+    client.items("v").rename("i", "New").await.unwrap();
+    let request = request.join().unwrap();
+    assert_eq!(request.line, "PATCH /proxy/v1/vaults/v/items/i HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        json!([{"op":"replace","path":"/title","value":"New"}])
+    );
+}

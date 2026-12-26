@@ -1,0 +1,212 @@
+use super::{Client, Error, filtered, json, send};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Item summary or full item. Serialization includes secrets.
+#[derive(Serialize, Deserialize)]
+pub struct Item {
+    /// Item ID assigned by Connect.
+    pub id: String,
+    /// Display title.
+    pub title: String,
+    /// Category such as LOGIN.
+    pub category: String,
+    /// Full item fields, omitted from summaries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
+    /// Remaining properties including vault, tags, sections and URLs.
+    #[serde(flatten)]
+    pub metadata: Map<String, Value>,
+}
+
+/// A Connect field. Its value and metadata may contain secrets.
+#[derive(Serialize, Deserialize)]
+pub struct Field {
+    /// Field identifier.
+    pub id: String,
+    /// Field type such as CONCEALED.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Plaintext value if returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Additional properties including label, section and purpose.
+    #[serde(flatten)]
+    pub metadata: Map<String, Value>,
+}
+
+impl Client {
+    /// List summaries, optionally matching an exact title.
+    pub async fn list_items(&self, vault: &str, title: Option<&str>) -> Result<Vec<Item>, Error> {
+        let request = self.request(Method::GET, &["vaults", vault, "items"])?;
+        json(filtered(request, "title", title)).await
+    }
+
+    /// Fetch a full item, including secret fields.
+    pub async fn get_item(&self, vault: &str, item: &str) -> Result<Item, Error> {
+        json(self.request(Method::GET, &["vaults", vault, "items", item])?).await
+    }
+
+    /// Create an item from a Connect FullItem object including vault.id and category.
+    pub async fn create_item(&self, vault: &str, body: &Value) -> Result<Item, Error> {
+        json(
+            self.request(Method::POST, &["vaults", vault, "items"])?
+                .json(body),
+        )
+        .await
+    }
+
+    /// Replace a full item. Omitted fields may be lost.
+    pub async fn update_item(&self, vault: &str, item: &Item) -> Result<Item, Error> {
+        json(
+            self.request(Method::PUT, &["vaults", vault, "items", &item.id])?
+                .json(item),
+        )
+        .await
+    }
+
+    /// Apply a sequence of Connect JSON Patch operations.
+    pub async fn patch_item(
+        &self,
+        vault: &str,
+        item: &str,
+        operations: &[Value],
+    ) -> Result<Item, Error> {
+        json(
+            self.request(Method::PATCH, &["vaults", vault, "items", item])?
+                .json(operations),
+        )
+        .await
+    }
+
+    /// Delete the specified item.
+    pub async fn delete_item(&self, vault: &str, item: &str) -> Result<(), Error> {
+        send(self.request(Method::DELETE, &["vaults", vault, "items", item])?).await?;
+        Ok(())
+    }
+}
+
+/// Owned field value with redacted Debug output. The plaintext remains in memory.
+pub struct Secret(String);
+
+impl Secret {
+    /// Borrow the plaintext to pass it to another API.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Transfer ownership of the plaintext without copying it.
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl Item {
+    /// Find one field by ID. This operates locally on a full item.
+    pub fn field(&self, id: &str) -> Result<&Field, Error> {
+        super::unique(self.fields.iter().filter(|field| field.id == id))
+    }
+
+    /// Find one field by exact label across all sections.
+    pub fn field_by_label(&self, label: &str) -> Result<&Field, Error> {
+        super::unique(
+            self.fields
+                .iter()
+                .filter(|field| field.metadata.get("label").and_then(Value::as_str) == Some(label)),
+        )
+    }
+
+    /// Borrow the login username without making another request.
+    pub fn username(&self) -> Result<&str, Error> {
+        self.login_value("USERNAME", "username")
+    }
+
+    /// Borrow the login password. Avoid logging the returned plaintext.
+    pub fn password(&self) -> Result<&str, Error> {
+        self.login_value("PASSWORD", "password")
+    }
+
+    fn login_value(&self, purpose: &str, id: &str) -> Result<&str, Error> {
+        let field = super::unique(self.fields.iter().filter(|field| {
+            match field.metadata.get("purpose").and_then(Value::as_str) {
+                None | Some("") => field.id == id,
+                Some(actual) => actual == purpose,
+            }
+        }))?;
+        field.value.as_deref().ok_or(Error::MissingValue)
+    }
+}
+
+impl Client {
+    /// Scope item operations to a vault ID without sending a request.
+    pub fn items<'a>(&'a self, vault: &'a str) -> Items<'a> {
+        Items {
+            client: self,
+            vault,
+        }
+    }
+
+    /// Read one field by vault, item and field IDs in a single request.
+    pub async fn read_secret(&self, vault: &str, item: &str, field: &str) -> Result<Secret, Error> {
+        let full = self.get_item(vault, item).await?;
+        let matched = super::unique(full.fields.into_iter().filter(|entry| entry.id == field))?;
+        matched.value.map(Secret).ok_or(Error::MissingValue)
+    }
+}
+
+/// Item operations scoped to a vault. The handle borrows the existing client.
+#[derive(Clone, Copy)]
+pub struct Items<'a> {
+    client: &'a Client,
+    vault: &'a str,
+}
+
+impl Items<'_> {
+    /// List summaries without downloading secret fields.
+    pub async fn list(&self) -> Result<Vec<Item>, Error> {
+        self.client.list_items(self.vault, None).await
+    }
+
+    /// Retrieve a full item by ID.
+    pub async fn get(&self, id: &str) -> Result<Item, Error> {
+        self.client.get_item(self.vault, id).await
+    }
+
+    /// Resolve an exact, unique title and fetch the full item in two requests.
+    pub async fn by_title(&self, title: &str) -> Result<Item, Error> {
+        let summaries = self.client.list_items(self.vault, Some(title)).await?;
+        let summary = super::unique(summaries.into_iter().filter(|item| item.title == title))?;
+        self.get(&summary.id).await
+    }
+
+    /// Create a login with username and concealed password fields.
+    pub async fn create_login(
+        &self,
+        title: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Item, Error> {
+        let body = serde_json::json!({
+            "vault": {"id": self.vault},
+            "category": "LOGIN",
+            "title": title,
+            "fields": [
+                {"id":"username", "type":"STRING", "purpose":"USERNAME", "label":"username", "value": username},
+                {"id":"password", "type":"CONCEALED", "purpose":"PASSWORD", "label":"password", "value": password}
+            ]
+        });
+        self.client.create_item(self.vault, &body).await
+    }
+
+    /// Replace only the title, preserving all other fields.
+    pub async fn rename(&self, id: &str, title: &str) -> Result<Item, Error> {
+        let patch = serde_json::json!({"op":"replace","path":"/title","value":title});
+        self.client.patch_item(self.vault, id, &[patch]).await
+    }
+
+    /// Delete an item by ID from this vault.
+    pub async fn delete(&self, id: &str) -> Result<(), Error> {
+        self.client.delete_item(self.vault, id).await
+    }
+}

@@ -1,0 +1,9 @@
+targets:
+  - repo: self
+    rules:
+      - files: [README.md]
+        pattern: '^(onepassword-sdk *= *")[0-9]+\.[0-9]+\.[0-9]+"'
+        replace: '{{1}}{{version}}"'
+      - files: [README.md]
+        pattern: '^(\[dependencies\.onepassword-sdk\]\r?\nversion *= *")[0-9]+\.[0-9]+\.[0-9]+"'
+        replace: '{{1}}{{version}}"'

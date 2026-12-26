@@ -1,9 +1,11 @@
 # Contributing
 
-Branch from main. Use a descriptive prefix such as `feat/`, `fix/` or `docs/`.
-Keep unit tests next to the code, CLI tests in `tests/` and runnable public
-examples in doc comments. Run the [local checks](../README.md#local-checks).
+Branch from main with a prefix such as `feat/`, `fix/` or `docs/`. Use a
+conventional commit title for the pull request. Describe the API change,
+feature flags and verification in the PR.
 
-In your pull request, explain the behavior change and how you verified it.
-Include sample output for CLI changes. Report sensitive bugs through the
+Keep CLI arguments in src/main.rs and expose reusable APIs through src/lib.rs.
+Add loopback tests under tests/ and runnable examples under examples/.
+Use synthetic credentials and payloads only. Run the
+[local checks](../README.md#local-checks). Report vulnerabilities through the
 [security policy](SECURITY.md).

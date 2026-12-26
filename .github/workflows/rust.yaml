@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-${{ github.event.pull_request.number || github.ref }}
+  group: rust-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,6 +29,13 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Check standalone features and common combinations
+        shell: bash
+        run: |
+          cargo check --locked --no-default-features --all-targets
+          for features in full cli items files server items,files cli,items; do
+            cargo check --locked --no-default-features --features "$features" --all-targets
+          done
       - name: Tests and doctests
         run: cargo test --locked --all-features
       - name: Documentation

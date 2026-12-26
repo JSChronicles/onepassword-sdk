@@ -1,10 +1,47 @@
 [package]
-name = "foundry-rust-template"
-version = "0.1.0"
+name = "onepassword-sdk"
+version = "0.2.0"
 edition = "2024"
-description = "A Rust CLI starter that summarizes health events by region"
+description = "Unofficial asynchronous Rust SDK for the 1Password Connect API"
 license = "MIT"
-publish = false
+repository = "https://github.com/JSChronicles/onepassword-sdk"
+documentation = "https://docs.rs/onepassword-sdk"
+readme = "README.md"
+keywords = ["onepassword", "secrets", "connect", "sdk", "async"]
+categories = ["api-bindings", "asynchronous"]
+publish = ["crates-io"]
+include = ["src/**", "examples/**", "tests/**", "README.md", "LICENSE", "CHANGELOG.md", "Cargo.lock"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["full", "cli"]
+full = ["items", "files", "server"]
+cli = ["dep:tokio"]
+items = []
+files = []
+server = []
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[[bin]]
+name = "onepassword-sdk"
+required-features = ["cli"]
+
+[[example]]
+name = "list_vaults"
+
+[[example]]
+name = "use_token"
+required-features = ["items"]

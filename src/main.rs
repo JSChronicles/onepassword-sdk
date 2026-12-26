@@ -1,31 +1,38 @@
-//! Print event counts from a file of region names.
+use onepassword_sdk::Client;
+use std::{env, process::ExitCode};
 
-use std::{env, fs, path::PathBuf, process::ExitCode};
+const USAGE: &str = "Usage: onepassword-sdk vaults\nSet OP_CONNECT_HOST and OP_CONNECT_TOKEN to list accessible vault names and IDs.";
 
-fn main() -> ExitCode {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let usage = concat!("Usage: ", env!("CARGO_PKG_NAME"), " <regions-file>");
-    let path = match (args.next(), args.next()) {
-        (Some(arg), None) if arg == "--help" || arg == "-h" => {
-            println!("{usage}");
-            return ExitCode::SUCCESS;
+    let command = args.next();
+    match (command.as_deref().and_then(|arg| arg.to_str()), args.next()) {
+        (Some("-h" | "--help"), None) => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
         }
-        (Some(arg), None) => PathBuf::from(arg),
+        (Some("vaults"), None) => {
+            let result = match Client::from_env() {
+                Ok(client) => client.vaults().list().await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(vaults) => {
+                    for vault in vaults {
+                        println!("{}\t{:?}", vault.id, vault.name);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
-            eprintln!("{usage}");
-            return ExitCode::from(2);
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
         }
-    };
-
-    let input = match fs::read_to_string(&path) {
-        Ok(input) => input,
-        Err(error) => {
-            eprintln!("Cannot read {}: {error}", path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    for (region, count) in foundry_rust_template::count_events(&input) {
-        println!("{region} {count}");
     }
-    ExitCode::SUCCESS
 }
