@@ -11,13 +11,19 @@ pub struct OnePassword {
     billing: Option<crate::partnership::PartnershipClient>,
 }
 
+#[cfg(any(feature = "users", feature = "events"))]
+enum Credentials {
+    Token(String),
+    Application(String, String),
+}
+
 /// Configure only the APIs your application uses.
 #[derive(Default)]
 pub struct Builder {
     config: ClientConfig,
     connect: Option<(String, String)>,
     #[cfg(any(feature = "users", feature = "events"))]
-    admin: Option<(String, String, String)>,
+    admin: Option<(String, String, Credentials)>,
     #[cfg(feature = "partnership")]
     billing: Option<(String, String)>,
 }
@@ -67,6 +73,16 @@ impl Builder {
                 &read("OP_ACCOUNT_ID")?,
                 &read("OP_ACCESS_TOKEN")?,
             );
+        } else if env::var_os("OP_CLIENT_ID").is_some()
+            || env::var_os("OP_CLIENT_SECRET").is_some()
+            || env::var_os("OP_API_HOST").is_some()
+        {
+            self = self.oauth(
+                &read("OP_API_HOST")?,
+                &read("OP_ACCOUNT_ID")?,
+                &read("OP_CLIENT_ID")?,
+                &read("OP_CLIENT_SECRET")?,
+            );
         }
         #[cfg(feature = "partnership")]
         if env::var_os("OP_PARTNER_TOKEN").is_some() || env::var_os("OP_BILLING_HOST").is_some() {
@@ -85,9 +101,23 @@ impl Builder {
         self
     }
     #[cfg(any(feature = "users", feature = "events"))]
+    /// Use an OAuth application to renew admin access tokens on demand.
+    pub fn oauth(mut self, host: &str, account: &str, id: &str, secret: &str) -> Self {
+        self.admin = Some((
+            host.into(),
+            account.into(),
+            Credentials::Application(id.into(), secret.into()),
+        ));
+        self
+    }
+    #[cfg(any(feature = "users", feature = "events"))]
     /// Set the regional API root, account ID and a caller-managed access token.
     pub fn admin(mut self, host: &str, account: &str, token: &str) -> Self {
-        self.admin = Some((host.into(), account.into(), token.into()));
+        self.admin = Some((
+            host.into(),
+            account.into(),
+            Credentials::Token(token.into()),
+        ));
         self
     }
     #[cfg(feature = "partnership")]
@@ -108,7 +138,14 @@ impl Builder {
             .map(|(host, account, token)| {
                 crate::validate_id(&account)?;
                 Ok::<_, Error>(crate::AdminClient {
-                    client: self.config.bearer(&host, &token)?,
+                    auth: match token {
+                        Credentials::Token(value) => {
+                            crate::auth::Auth::Fixed(self.config.bearer(&host, &value)?)
+                        }
+                        Credentials::Application(id, secret) => {
+                            crate::auth::Auth::managed(&host, &id, &secret, self.config.clone())?
+                        }
+                    },
                     account,
                 })
             })

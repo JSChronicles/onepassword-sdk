@@ -47,7 +47,8 @@ impl AdminClient {
     /// List one page of users.
     pub async fn list_users(&self, query: &UserQuery<'_>) -> Result<Page<User>, Error> {
         let req = self
-            .client
+            .client()
+            .await?
             .request(Method::GET, &["accounts", &self.account, "users"])?;
         json(req.query(query)).await
     }
@@ -69,7 +70,7 @@ impl AdminClient {
 
     async fn user_request(&self, id: &str, method: Method, suffix: &str) -> Result<User, Error> {
         validate_id(id)?;
-        let req = self.client.endpoint(
+        let req = self.client().await?.endpoint(
             method,
             &["v1", "accounts", &self.account, "users"],
             &[&format!("{id}{suffix}")],
