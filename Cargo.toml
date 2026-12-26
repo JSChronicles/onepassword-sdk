@@ -44,6 +44,10 @@ name = "onepassword-sdk"
 required-features = ["cli"]
 
 [[example]]
+name = "admin"
+required-features = ["users", "events"]
+
+[[example]]
 name = "list_vaults"
 
 [[example]]

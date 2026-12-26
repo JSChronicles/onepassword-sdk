@@ -1,4 +1,8 @@
-//! Async access to a 1Password Connect server.
+//! Async access to 1Password Connect, Users, Events and Partnership APIs.
+//!
+//! Use [Client] for Connect. The optional `users` and `events` features expose
+//! `AdminClient` and `oauth::OAuthClient`. The `partnership` feature exposes
+//! `partnership::PartnershipClient` for billing operations.
 //!
 //! ```no_run
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {

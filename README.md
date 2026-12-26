@@ -2,11 +2,55 @@
 
 [![Rust CI](https://github.com/JSChronicles/onepassword-sdk/actions/workflows/rust.yaml/badge.svg)](https://github.com/JSChronicles/onepassword-sdk/actions/workflows/rust.yaml)
 
-An unofficial async Rust client for the [1Password Connect API](https://developer.1password.com/docs/connect/api-reference/).
-It requires a running Connect server and a Connect access token. Direct sign-in
-to 1Password cloud accounts and service account authentication are outside its scope.
+An unofficial async Rust client for 1Password. The CLI uses Connect. The
+library also supports OAuth, Users, Events v3 and Partnership on this branch.
+Use a local path dependency for the new APIs until the next release.
 
-## Quick start
+## API coverage
+
+| API reference | Operations covered | Rust entry point |
+| --- | --- | --- |
+| [Connect](https://www.1password.dev/connect/api-reference) | 15 covering vaults, items, files, activity, health, heartbeat and metrics | `Client` |
+| [OAuth v1](https://www.1password.dev/users-api/reference) | 3 shared operations to request, introspect and revoke tokens | `oauth::OAuthClient` |
+| [Users v1](https://www.1password.dev/users-api/reference) | 4 to list, get, suspend and reactivate users | `AdminClient` |
+| [Events v3](https://www.1password.dev/events-api/v3/reference) | 1 to retrieve audit events | `AdminClient` |
+| [Partnership](https://www.1password.dev/partnership-api/reference) | 4 to create, get, update the end date and delete billing accounts | `partnership::PartnershipClient` |
+
+These counts track HTTP operations. They exclude legacy Events v1/v2 and
+[official SDK capabilities](https://www.1password.dev/sdks) such as direct
+service-account vault access. Vault operations still require a Connect server.
+The tests use synthetic responses. Verify scopes and regional availability
+with a test account before deploying.
+
+## Cloud APIs
+
+Use your trusted regional API root (`https://api.1password.com`,
+`https://api.1password.ca` or `https://api.1password.eu`) for OAuth, Users
+and Events. Supply credentials only to their intended server. The
+[read-only example](examples/admin.rs) uses the example-specific variables
+`OP_API_HOST`, `OP_ACCOUNT_ID`, `OP_CLIENT_ID` and `OP_CLIENT_SECRET`.
+Grant the application permission to read users and audit events, then run
+`cargo run --locked --example admin`. It prints first-page counts only.
+Request a new token before expiry and rebuild the admin client. Refresh
+and retries are caller-managed.
+
+For user pagination, keep the original filter and pass the nonempty
+`next_page_token` as `UserQuery.page_token`. For events, switch from
+`EventQuery::Window` to `EventQuery::Continue(token)`. A missing or empty
+token ends pagination.
+
+Partner billing requires a separate partner bearer token and billing root.
+Use the test server assigned to your partnership before making changes.
+For example, to look up an existing test account:
+
+```rust
+use onepassword_sdk::partnership::PartnershipClient;
+
+let billing = PartnershipClient::new("https://billing.b5test.eu", partner_token)?;
+let account = billing.get(customer_account_uid).await?;
+```
+
+## Connect quick start
 
 Install [onepassword-sdk](https://crates.io/crates/onepassword-sdk) and Tokio.
 See [docs.rs](https://docs.rs/onepassword-sdk) for the released API.
@@ -40,8 +84,8 @@ async fn main() -> Result<(), Error> {
 
 ## Resolve a field reference
 
-The development version supports [1Password field references](https://developer.1password.com/docs/cli/secret-reference-syntax/)
-with the `items` feature. Use the local checkout until the next feature release.
+The SDK supports [1Password field references](https://developer.1password.com/docs/cli/secret-reference-syntax/)
+with the `items` feature.
 
 ```rust
 let token = client.resolve_secret("op://Engineering/Deploy/API token").await?;
@@ -134,7 +178,11 @@ cargo run --locked --example list_vaults
 | `items` | List summaries, get full items, create, replace, patch and delete |
 | `files` | List attachments, inspect file details and download bytes |
 | `server` | Heartbeat, health, Prometheus metrics and paginated API activity |
-| `full` | Enables items, files and server |
+| `oauth` | OAuth client credentials and token management |
+| `users` | User administration, includes OAuth |
+| `events` | Audit events v3, includes OAuth |
+| `partnership` | Partner billing accounts |
+| `full` | Enables all library features |
 | `cli` | Builds the vault listing command |
 
 Defaults enable `full` and `cli`. To read vaults and work with items only, use
@@ -150,7 +198,7 @@ Reuse one client across requests. Requests time out after 30 seconds and
 never follow redirects. HTTP is restricted to localhost, 127.0.0.1 and ::1.
 Match `Error::Http(status)` for server failures. Error messages omit response bodies.
 SDK model debug output is redacted. Individual fields, serialized items,
-activity JSON and downloaded bytes can expose secrets. Avoid logging them.
+tokens, audit records, user data and downloaded bytes can expose secrets. Avoid logging them.
 
 Use `get_item` before `update_item` because a replacement can discard fields
 missing from a list summary. Prefer `patch_item` for small edits. File downloads
@@ -159,7 +207,7 @@ are buffered in memory.
 ## Local checks
 
 Install stable Rust with rustup. Tests use local loopback servers and synthetic
-data. No Connect credentials are required.
+data. No 1Password credentials are required.
 
 ```sh
 cargo fmt --all --check
