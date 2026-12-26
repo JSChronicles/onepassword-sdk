@@ -1,6 +1,8 @@
 use super::mock_server;
+#[cfg(feature = "oauth")]
 use onepassword_sdk::oauth::OAuthClient;
 
+#[cfg(feature = "oauth")]
 #[tokio::test]
 async fn oauth_uses_basic_auth_and_form_bodies() {
     let (host, request) = mock_server(
@@ -118,5 +120,69 @@ async fn audit_events_resume_without_time_bounds() {
     assert_eq!(
         req.join().unwrap().line,
         "GET /proxy/v3/accounts/acct/audit-events?max_page_size=100&page_token=a%2Bb HTTP/1.1"
+    );
+}
+#[cfg(feature = "partnership")]
+#[tokio::test]
+async fn billing_operations() {
+    use onepassword_sdk::partnership::{NewAccount, PartnershipClient, Plan};
+    let response =
+        br#"{"customer_account_uid":"uid","activation_token":"private","status":"entitled"}"#;
+    let (host, req) = mock_server("201 Created", response);
+    let client = PartnershipClient::new(&host, "partner").unwrap();
+    for invalid in ["../bad", "x_y", &"a".repeat(81)] {
+        assert!(matches!(
+            client.delete(invalid).await,
+            Err(super::Error::InvalidId)
+        ));
+    }
+    let result = client
+        .create(&NewAccount {
+            customer_account_uid: "uid",
+            account_type: Plan::Family,
+            domain: "b5test.eu",
+            ends_at: None,
+        })
+        .await
+        .unwrap();
+    assert!(!format!("{result:?}").contains("private"));
+    let req = req.join().unwrap();
+    assert_eq!(req.line, "POST /proxy/api/v1/partners/accounts HTTP/1.1");
+    assert!(req.headers.contains("authorization: Bearer partner"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&req.body).unwrap(),
+        serde_json::json!({"customer_account_uid":"uid","account_type":"F","domain":"b5test.eu"})
+    );
+    let (host, req) = mock_server("200 OK", response);
+    PartnershipClient::new(&host, "partner")
+        .unwrap()
+        .get("uid")
+        .await
+        .unwrap();
+    assert_eq!(
+        req.join().unwrap().line,
+        "GET /proxy/api/v1/partners/accounts/uid HTTP/1.1"
+    );
+    let (host, req) = mock_server("200 OK", response);
+    PartnershipClient::new(&host, "partner")
+        .unwrap()
+        .update_end_date("uid", "2030-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    let req = req.join().unwrap();
+    assert_eq!(
+        req.line,
+        "PATCH /proxy/api/v1/partners/accounts/uid HTTP/1.1"
+    );
+    assert_eq!(req.body, br#"{"ends_at":"2030-01-01T00:00:00Z"}"#);
+    let (host, req) = mock_server("204 No Content", b"");
+    PartnershipClient::new(&host, "partner")
+        .unwrap()
+        .delete("uid")
+        .await
+        .unwrap();
+    assert_eq!(
+        req.join().unwrap().line,
+        "DELETE /proxy/api/v1/partners/accounts/uid HTTP/1.1"
     );
 }

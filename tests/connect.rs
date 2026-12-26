@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "oauth")]
+#[cfg(any(feature = "oauth", feature = "partnership"))]
 #[path = "connect/cloud.rs"]
 mod cloud;
 

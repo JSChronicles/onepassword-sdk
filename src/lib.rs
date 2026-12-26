@@ -148,6 +148,8 @@ redacted_debug!(Client, Vault);
 pub mod events;
 #[cfg(feature = "oauth")]
 pub mod oauth;
+#[cfg(feature = "partnership")]
+pub mod partnership;
 #[cfg(feature = "users")]
 pub mod users;
 #[cfg(any(feature = "events", feature = "users"))]
