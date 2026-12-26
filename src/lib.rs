@@ -46,6 +46,8 @@ mod server;
 pub use server::Health;
 
 mod error;
+#[cfg(feature = "observability")]
+pub mod observability;
 mod transport;
 pub use error::Error;
 pub use transport::ClientConfig;

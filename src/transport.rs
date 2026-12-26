@@ -106,7 +106,17 @@ pub(crate) async fn send(request: impl Into<RequestBuilder>) -> Result<Response,
         } else {
             None
         };
-        let error = match http.execute(request).await {
+        #[cfg(feature = "observability")]
+        let timing = (request.method().clone(), std::time::Instant::now());
+        let response = http.execute(request).await;
+        #[cfg(feature = "observability")]
+        crate::observability::record(
+            &timing.0,
+            attempt,
+            response.as_ref().ok().map(Response::status),
+            timing.1.elapsed(),
+        );
+        let error = match response {
             Ok(response) if response.status().is_success() => return Ok(response),
             Ok(response) => {
                 let status = response.status();

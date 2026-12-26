@@ -18,6 +18,7 @@ all-features = true
 [features]
 default = ["full", "cli"]
 full = ["items", "files", "server", "users", "events", "partnership"]
+observability = ["dep:tracing"]
 partnership = []
 events = ["oauth", "dep:futures-util"]
 users = ["oauth", "dep:futures-util"]
@@ -28,6 +29,7 @@ files = ["dep:bytes", "tokio/io-util"]
 server = ["dep:futures-util"]
 
 [dependencies]
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 tokio = { version = "1", features = ["time"] }
