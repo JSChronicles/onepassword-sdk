@@ -120,7 +120,9 @@ async fn redirects_and_error_payloads_are_never_forwarded() {
         if status.starts_with("200") {
             assert!(matches!(error, Error::Decode));
         } else {
-            assert!(matches!(error,Error::Http(code) if status.starts_with(code.as_str())));
+            assert!(
+                matches!(error,Error::Http{status:code,..} if status.starts_with(code.as_str()))
+            );
         }
     }
 }
@@ -302,6 +304,7 @@ async fn scoped_lookup_fetches_one_full_login_and_reads_fields_locally() {
     });
     let config = onepassword_sdk::ClientConfig {
         timeout: Duration::from_secs(5),
+        ..Default::default()
     };
     let client = config.bearer(&host, "test-token").unwrap();
     let vault = client.vaults().by_name("Dev").await.unwrap();
@@ -528,4 +531,48 @@ async fn builder_configures_only_selected_apis() {
     );
     #[cfg(feature = "users")]
     assert!(matches!(sdk.admin(), Err(Error::Unconfigured(_))));
+}
+#[tokio::test]
+async fn retry_get_and_preserve_rate_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let first = respond(&listener, "429 Too Many Requests\r\nRetry-After: 0", b"");
+        let second = respond(&listener, "200 OK", b"[]");
+        assert_eq!(first.line, second.line);
+        respond(
+            &listener,
+            "429 Too Many Requests\r\nRetry-After: 60",
+            b"private",
+        );
+    });
+    let sdk = onepassword_sdk::OnePassword::builder()
+        .connect(&host, "token")
+        .max_retries(1)
+        .build()
+        .unwrap();
+    let client = sdk.connect().unwrap();
+    client.list_vaults(None).await.unwrap();
+    let err = client.list_vaults(None).await.unwrap_err();
+    assert_eq!(err.retry_after(), Some(Duration::from_secs(60)));
+    assert_eq!(err.status().unwrap().as_u16(), 429);
+    handle.join().unwrap();
+}
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn never_replay_writes() {
+    let (host, req) = mock_server("503 Unavailable", b"");
+    let sdk = onepassword_sdk::OnePassword::builder()
+        .connect(&host, "token")
+        .max_retries(1)
+        .build()
+        .unwrap();
+    let err = sdk
+        .connect()
+        .unwrap()
+        .delete_item("v", "i")
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().unwrap().as_u16(), 503);
+    req.join().unwrap();
 }

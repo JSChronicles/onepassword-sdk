@@ -1,5 +1,6 @@
 use super::{Client, Error, json, send};
-use reqwest::{Method, RequestBuilder};
+use crate::RequestBuilder;
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ impl Client {
             .map_err(|_| Error::InvalidHost)?
             .pop_if_empty()
             .push(endpoint);
-        Ok(self.http.get(url))
+        Ok(RequestBuilder(self.http.get(url), self.retries))
     }
 
     /// Check server liveness without transmitting credentials.

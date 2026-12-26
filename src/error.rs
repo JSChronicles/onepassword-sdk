@@ -27,7 +27,12 @@ pub enum Error {
     /// The HTTP client could not send the request or read the response.
     Transport,
     /// The server returned a non-success status.
-    Http(StatusCode),
+    Http {
+        /// Response status.
+        status: StatusCode,
+        /// Server-provided delay in seconds, if available.
+        retry_after: Option<std::time::Duration>,
+    },
     /// The response does not match the expected schema.
     Decode,
     /// The request exceeded the time limit.
@@ -48,7 +53,7 @@ impl fmt::Display for Error {
             Self::InvalidToken => "invalid 1Password token",
             Self::InvalidId => "invalid 1Password resource ID",
             Self::Transport => "1Password transport failure",
-            Self::Http(status) => return write!(f, "1Password returned HTTP {status}"),
+            Self::Http { status, .. } => return write!(f, "1Password returned HTTP {status}"),
             Self::Decode => "unexpected 1Password response",
             Self::Timeout => "1Password request timed out",
         })
@@ -58,10 +63,17 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// Delay indicated by the Retry-After header.
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::Http { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
     /// HTTP status, if the server returned a non-success response.
     pub fn status(&self) -> Option<StatusCode> {
         match self {
-            Self::Http(status) => Some(*status),
+            Self::Http { status, .. } => Some(*status),
             _ => None,
         }
     }
