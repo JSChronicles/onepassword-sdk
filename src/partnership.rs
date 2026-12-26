@@ -6,7 +6,7 @@ use std::fmt;
 
 /// Client bound to one trusted billing server.
 #[derive(Clone)]
-pub struct PartnershipClient(Client);
+pub struct PartnershipClient(pub(crate) Client);
 
 /// Account plan for a new subscription.
 #[derive(Serialize, Clone, Copy, Debug)]

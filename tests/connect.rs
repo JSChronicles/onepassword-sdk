@@ -504,3 +504,28 @@ async fn reference_id_and_name_collision_is_ambiguous() {
     ));
     request.join().unwrap();
 }
+#[tokio::test]
+async fn builder_configures_only_selected_apis() {
+    use onepassword_sdk::OnePassword;
+    assert!(matches!(
+        OnePassword::builder().build(),
+        Err(Error::Unconfigured(_))
+    ));
+    let (host, request) = mock_server("200 OK", b"[]");
+    let sdk = OnePassword::builder()
+        .connect(&host, "private")
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    assert!(!format!("{sdk:?}").contains("private"));
+    sdk.connect().unwrap().vaults().list().await.unwrap();
+    assert!(
+        request
+            .join()
+            .unwrap()
+            .headers
+            .contains("authorization: Bearer private")
+    );
+    #[cfg(feature = "users")]
+    assert!(matches!(sdk.admin(), Err(Error::Unconfigured(_))));
+}

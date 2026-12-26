@@ -6,6 +6,8 @@ use std::fmt;
 pub enum Error {
     /// A required environment variable is missing or not valid UTF-8.
     Environment(&'static str),
+    /// No credentials configured for this API.
+    Unconfigured(&'static str),
     /// No resource matched the exact name, title or field identifier.
     NotFound,
     /// More than one resource matched. Use a unique ID instead.
@@ -36,6 +38,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Environment(key) => return write!(f, "missing or invalid {key}"),
+            Self::Unconfigured(api) => return write!(f, "no credentials configured for {api}"),
             Self::NotFound => "no matching resource",
             Self::Ambiguous => "multiple matches, use a unique ID",
             Self::MissingValue => "field has no value",
