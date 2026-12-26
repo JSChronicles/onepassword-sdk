@@ -311,7 +311,10 @@ async fn scoped_lookup_fetches_one_full_login_and_reads_fields_locally() {
     let login = client.items(&vault.id).by_title("DB").await.unwrap();
     assert_eq!(login.username().unwrap(), "user");
     assert_eq!(login.password().unwrap(), "secret");
-    assert_eq!(login.field("p").unwrap().kind, "CONCEALED");
+    assert_eq!(
+        login.field("p").unwrap().kind,
+        onepassword_sdk::FieldKind::Concealed
+    );
     assert!(matches!(
         login.field_by_label("custom"),
         Err(Error::Ambiguous)
@@ -621,4 +624,35 @@ async fn stream_binary_content_with_backpressure() {
     let mut stream = client.stream_file("v", "i", "f").await.unwrap();
     assert!(stream.chunk().await.unwrap().is_none());
     req.join().unwrap();
+}
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn typed_drafts_and_unknown_values_round_trip() {
+    use onepassword_sdk::{Category, FieldKind, ItemFilter, NewItem};
+    let (client,req)=server("200 OK",br#"{"id":"i","category":"FUTURE","title":"T","fields":[{"id":"a","type":"FUTURE_FIELD"}]}"#);
+    let draft = NewItem::login("T", "user", "private").tag("test").field(
+        "key",
+        FieldKind::Concealed,
+        "private",
+    );
+    assert!(!format!("{draft:?}").contains("private"));
+    let item = client.items("v").create(&draft).await.unwrap();
+    let value = serde_json::to_value(item).unwrap();
+    assert_eq!(value["category"], "FUTURE");
+    assert_eq!(value["fields"][0]["type"], "FUTURE_FIELD");
+    let body: serde_json::Value = serde_json::from_slice(&req.join().unwrap().body).unwrap();
+    assert_eq!(body["fields"][2]["type"], "CONCEALED");
+    assert_eq!(body["tags"][0], "test");
+    let (client,req)=server("200 OK",br#"[{"id":"a","category":"LOGIN","title":"T"},{"id":"b","category":"PASSWORD","title":"T"}]"#);
+    let rows = client
+        .items("v")
+        .list_filtered(ItemFilter {
+            title: Some("T"),
+            category: Some(Category::Login),
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "a");
+    assert!(req.join().unwrap().line.contains("filter=title"));
 }
