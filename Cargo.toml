@@ -1,6 +1,6 @@
 [package]
 name = "onepassword-sdk"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Unofficial asynchronous Rust SDK for the 1Password Connect API"
 license = "MIT"

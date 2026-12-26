@@ -13,7 +13,7 @@ See [docs.rs](https://docs.rs/onepassword-sdk) for the released API.
 
 ```toml
 [dependencies]
-onepassword-sdk = "0.2.0"
+onepassword-sdk = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
@@ -141,7 +141,7 @@ Defaults enable `full` and `cli`. To read vaults and work with items only, use
 
 ```toml
 [dependencies.onepassword-sdk]
-version = "0.2.0"
+version = "0.3.0"
 default-features = false
 features = ["items"]
 ```
