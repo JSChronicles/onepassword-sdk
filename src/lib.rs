@@ -52,7 +52,7 @@ pub enum Error {
     MissingValue,
     /// Expected a field reference with a vault, item, optional section and field.
     InvalidReference,
-    /// Connect returned a different resource or a title changed during lookup.
+    /// The API returned a different resource or a title changed during lookup.
     LookupMismatch,
     /// The server URL is invalid or uses insecure remote HTTP.
     InvalidHost,
@@ -78,7 +78,7 @@ impl fmt::Display for Error {
             Self::Ambiguous => "multiple matches, use a unique ID",
             Self::MissingValue => "field has no value",
             Self::InvalidReference => "invalid or unsupported Connect field reference",
-            Self::LookupMismatch => "Connect response does not match the requested resource",
+            Self::LookupMismatch => "API response does not match the requested resource",
             Self::InvalidHost => "expected an HTTPS 1Password URL or loopback HTTP URL",
             Self::InvalidToken => "invalid 1Password token",
             Self::InvalidId => "invalid 1Password resource ID",
@@ -146,6 +146,45 @@ macro_rules! redacted_debug {
 redacted_debug!(Client, Vault);
 #[cfg(feature = "oauth")]
 pub mod oauth;
+#[cfg(feature = "users")]
+pub mod users;
+#[cfg(feature = "users")]
+/// Regional Users API client bound to an account and OAuth access token.
+#[derive(Clone)]
+pub struct AdminClient {
+    client: Client,
+    account: String,
+}
+
+#[cfg(feature = "users")]
+impl AdminClient {
+    /// Supply a trusted regional API root, account ID and raw OAuth access token.
+    pub fn new(host: &str, account: &str, token: &str) -> Result<Self, Error> {
+        validate_id(account)?;
+        Ok(Self {
+            client: Client::new(host, token)?,
+            account: account.into(),
+        })
+    }
+}
+
+#[cfg(feature = "users")]
+/// One page of results. The token is opaque and may contain sensitive metadata.
+#[derive(Deserialize)]
+pub struct Page<T> {
+    /// Records in this page.
+    pub results: Vec<T>,
+    /// Continuation token, if supplied.
+    pub next_page_token: Option<String>,
+}
+#[cfg(feature = "users")]
+impl<T> fmt::Debug for Page<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Page").finish_non_exhaustive()
+    }
+}
+#[cfg(feature = "users")]
+redacted_debug!(AdminClient);
 #[cfg(feature = "items")]
 redacted_debug!(Item, Field, Secret, Items<'_>);
 #[cfg(feature = "files")]
