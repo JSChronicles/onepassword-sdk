@@ -21,7 +21,7 @@
 use std::fmt;
 
 use reqwest::{
-    Method, RequestBuilder, Url,
+    Method, Url,
     header::{AUTHORIZATION, HeaderValue},
 };
 use serde::Deserialize;
@@ -46,6 +46,7 @@ mod error;
 mod transport;
 pub use error::Error;
 pub use transport::ClientConfig;
+use transport::RequestBuilder;
 #[cfg(feature = "oauth")]
 use transport::server_root;
 use transport::{json, send};
@@ -68,6 +69,7 @@ pub struct Client {
     http: reqwest::Client,
     base: Url,
     authorization: HeaderValue,
+    retries: u8,
 }
 
 macro_rules! redacted_debug {
@@ -225,10 +227,12 @@ impl Client {
             .pop_if_empty()
             .extend(prefix)
             .extend(path);
-        Ok(self
-            .http
-            .request(method, url)
-            .header(AUTHORIZATION, self.authorization.clone()))
+        Ok(RequestBuilder(
+            self.http
+                .request(method, url)
+                .header(AUTHORIZATION, self.authorization.clone()),
+            self.retries,
+        ))
     }
 
     /// List accessible vaults, optionally matching a name exactly.

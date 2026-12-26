@@ -1,6 +1,7 @@
 //! Partner billing accounts. Requires a partner bearer token.
 use super::{Client, Error, json, send, validate_id};
-use reqwest::{Method, RequestBuilder, header::ACCEPT};
+use crate::RequestBuilder;
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -81,7 +82,7 @@ impl PartnershipClient {
                 &["api", "v1", "partners", "accounts"],
                 id.as_slice(),
             )?
-            .header(ACCEPT, "application/json"))
+            .accept_json())
     }
 
     /// Provision a billing account.

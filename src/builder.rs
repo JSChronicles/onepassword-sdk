@@ -90,6 +90,11 @@ impl Builder {
         }
         Ok(self)
     }
+    /// Additional attempts for transient GET failures. Defaults to zero.
+    pub fn max_retries(mut self, count: u8) -> Self {
+        self.config.max_retries = count;
+        self
+    }
     /// Set the timeout for each HTTP request on every configured client.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.config.timeout = timeout;
