@@ -5,6 +5,18 @@
 An unofficial async Rust client for 1Password. The CLI uses Connect. The
 library also supports OAuth, Users, Events v3 and Partnership on this branch.
 Use a local path dependency for the new APIs until the next release.
+See the [async guide](src/guide.md) for environment variables, OAuth renewal,
+timeouts, retries, typed items, batch reads, streaming and metrics.
+
+```rust
+use onepassword_sdk::OnePassword;
+
+let sdk = OnePassword::builder().from_env()?.max_retries(2).build()?;
+let vaults = sdk.connect()?.vaults().list().await?;
+```
+
+The library uses the caller's Tokio runtime. Applications choose when to
+run requests concurrently. All network operations are asynchronous.
 
 ## API coverage
 
@@ -31,10 +43,11 @@ and Events. Supply credentials only to their intended server. The
 `OP_API_HOST`, `OP_ACCOUNT_ID`, `OP_CLIENT_ID` and `OP_CLIENT_SECRET`.
 Grant the application permission to read users and audit events, then run
 `cargo run --locked --example admin`. It prints first-page counts only.
-Request a new token before expiry and rebuild the admin client. Refresh
-and retries are caller-managed.
+Use `AdminClient::managed` or the builder's `oauth` method for automatic renewal.
+Use `AdminClient::new` when your application supplies and rotates access tokens.
+Retries default to zero.
 
-For user pagination, keep the original filter and pass the nonempty
+Use `user_pages` and `audit_pages` for automatic pagination. For manual user pagination, keep the original filter and pass the nonempty
 `next_page_token` as `UserQuery.page_token`. For events, switch from
 `EventQuery::Window` to `EventQuery::Continue(token)`. A missing or empty
 token ends pagination.
@@ -106,7 +119,7 @@ returns `Error::LookupMismatch`. Treat reference strings as private metadata.
 
 Build one client at startup. Pass `&Client` to functions or clone the client
 for Tokio tasks. Clones share the connection pool. Use `Client::new(host, token)`
-for explicit credentials or `ClientConfig { timeout: Duration::from_secs(10) }.from_env()?`
+for explicit credentials or `ClientConfig { timeout: Duration::from_secs(10), ..Default::default() }.from_env()?`
 for a custom timeout.
 
 For automation, store stable IDs in configuration. Read the token in one
@@ -182,7 +195,8 @@ cargo run --locked --example list_vaults
 | `users` | User administration, includes OAuth |
 | `events` | Audit events v3, includes OAuth |
 | `partnership` | Partner billing accounts |
-| `full` | Enables all library features |
+| `full` | Enables all API features |
+| `observability` | Optional process-wide counters and tracing, enabled separately |
 | `cli` | Builds the vault listing command |
 
 Defaults enable `full` and `cli`. To read vaults and work with items only, use
@@ -196,13 +210,41 @@ features = ["items"]
 
 Reuse one client across requests. Requests time out after 30 seconds and
 never follow redirects. HTTP is restricted to localhost, 127.0.0.1 and ::1.
-Match `Error::Http(status)` for server failures. Error messages omit response bodies.
+Match `Error::Http { status, .. }` for server failures. Error messages omit response bodies.
 SDK model debug output is redacted. Individual fields, serialized items,
 tokens, audit records, user data and downloaded bytes can expose secrets. Avoid logging them.
 
 Use `get_item` before `update_item` because a replacement can discard fields
-missing from a list summary. Prefer `patch_item` for small edits. File downloads
-are buffered in memory.
+missing from a list summary. Prefer `patch_item` for small edits. Use `files.stream(id)` for incremental
+downloads or `files.download(id)` to buffer the whole file.
+
+## Migrating from 0.3
+
+| Previous code | Updated code |
+| --- | --- |
+| `Error::Http(code)` | `Error::Http { status: code, .. }` or `error.status()` |
+| `ClientConfig { timeout }` | `ClientConfig { timeout, ..Default::default() }` |
+| `item.category == "LOGIN"` | `item.category == Category::Login` |
+| `field.kind == "CONCEALED"` | `field.kind == FieldKind::Concealed` |
+
+Unknown categories and field types round-trip through the respective
+`Other(String)` variants. Existing Connect-only applications can continue
+using `Client::from_env()`. The multi-service builder is optional.
+
+## Live verification
+
+The four read-only tests in [tests/live.rs](tests/live.rs) are ignored by
+default. Select one with dedicated test credentials from the
+[environment table](src/guide.md). Users and Events tests require OAuth
+application credentials. Billing also needs `OP_CUSTOMER_ACCOUNT_UID` for an
+existing test account. The tests print no records or tokens.
+
+```sh
+cargo test --locked --all-features --test live -- --ignored --exact connect_vaults
+cargo test --locked --all-features --test live -- --ignored --exact users
+cargo test --locked --all-features --test live -- --ignored --exact events
+cargo test --locked --all-features --test live -- --ignored --exact billing
+```
 
 ## Local checks
 

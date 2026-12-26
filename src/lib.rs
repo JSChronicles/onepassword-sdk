@@ -16,6 +16,7 @@
 //!
 //! Requests return [Error] on invalid input, transport failures, non-success
 //! status codes and malformed responses. Treat returned data as confidential.
+#![cfg_attr(feature = "full", doc = include_str!("guide.md"))]
 #![deny(missing_docs)]
 
 use std::fmt;

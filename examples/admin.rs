@@ -1,28 +1,29 @@
-//! Read first-page counts without printing user data, event details or credentials.
-use onepassword_sdk::{AdminClient, events::EventQuery, oauth::OAuthClient, users::UserQuery};
-use std::env;
+//! Read one page from each API with automatic OAuth renewal.
+use onepassword_sdk::{AdminClient, Error, events::EventQuery, users::UserQuery};
+
+fn required(name: &'static str) -> Result<String, Error> {
+    std::env::var(name).map_err(|_| Error::Environment(name))
+}
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let host = env::var("OP_API_HOST")?;
-    let account = env::var("OP_ACCOUNT_ID")?;
-    let oauth = OAuthClient::new(
-        &host,
-        &env::var("OP_CLIENT_ID")?,
-        &env::var("OP_CLIENT_SECRET")?,
+async fn main() -> Result<(), Error> {
+    let client = AdminClient::managed(
+        &required("OP_API_HOST")?,
+        &required("OP_ACCOUNT_ID")?,
+        &required("OP_CLIENT_ID")?,
+        &required("OP_CLIENT_SECRET")?,
     )?;
-    let token = oauth.token().await?;
-    let client = AdminClient::new(&host, &account, &token.access_token)?;
-    let users = client.list_users(&UserQuery::default()).await?;
-    let events = client
-        .audit_events(
+    let query = UserQuery::default();
+    let (users, events) = tokio::try_join!(
+        client.list_users(&query),
+        client.audit_events(
             EventQuery::Window {
                 start_time: None,
-                end_time: None,
+                end_time: None
             },
-            100,
+            100
         )
-        .await?;
+    )?;
     println!(
         "First pages contain {} users and {} audit events.",
         users.results.len(),
