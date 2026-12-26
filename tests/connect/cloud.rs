@@ -215,3 +215,50 @@ async fn managed_clients_share_and_renew_tokens() {
     client.list_users(&query).await.unwrap();
     handle.join().unwrap();
 }
+#[cfg(feature = "users")]
+#[tokio::test]
+async fn automatic_pages_keep_filters_and_reject_loops() {
+    use futures_util::StreamExt;
+    use onepassword_sdk::{
+        AdminClient,
+        users::{UserFilter, UserQuery},
+    };
+    let listener = super::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = super::thread::spawn(move || {
+        for page in 0..2 {
+            let req = super::respond(
+                &listener,
+                "200 OK",
+                br#"{"results":[],"next_page_token":"opaque"}"#,
+            );
+            assert!(req.line.contains("filter=user.isActive"));
+            assert_eq!(req.line.contains("page_token=opaque"), page == 1);
+        }
+    });
+    let client = AdminClient::new(&host, "acct", "token").unwrap();
+    let mut pages = std::pin::pin!(client.user_pages(UserQuery {
+        filter: Some(UserFilter::Active),
+        ..Default::default()
+    }));
+    for _ in 0..2 {
+        pages.next().await.unwrap().unwrap();
+    }
+    assert!(matches!(
+        pages.next().await,
+        Some(Err(super::Error::PaginationLoop))
+    ));
+    handle.join().unwrap();
+}
+#[cfg(feature = "events")]
+#[tokio::test]
+async fn audit_stream_stops_on_empty_token() {
+    use futures_util::StreamExt;
+    use onepassword_sdk::{AdminClient, events::EventQuery};
+    let (host, req) = mock_server("200 OK", br#"{"results":[],"next_page_token":""}"#);
+    let client = AdminClient::new(&host, "acct", "token").unwrap();
+    let mut stream = std::pin::pin!(client.audit_pages(EventQuery::Continue("cursor"), 100));
+    stream.next().await.unwrap().unwrap();
+    assert!(stream.next().await.is_none());
+    assert!(req.join().unwrap().line.contains("page_token=cursor"));
+}
