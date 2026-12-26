@@ -80,6 +80,8 @@ macro_rules! redacted_debug {
     )+};
 }
 redacted_debug!(Client, Vault);
+mod builder;
+pub use builder::{Builder, OnePassword};
 #[cfg(feature = "events")]
 pub mod events;
 #[cfg(feature = "oauth")]
