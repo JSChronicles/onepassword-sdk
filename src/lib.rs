@@ -18,13 +18,13 @@
 //! status codes and malformed responses. Treat returned data as confidential.
 #![deny(missing_docs)]
 
-use std::{fmt, time::Duration};
+use std::fmt;
 
 use reqwest::{
-    Method, RequestBuilder, Response, StatusCode, Url,
+    Method, RequestBuilder, Url,
     header::{AUTHORIZATION, HeaderValue},
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 #[cfg(feature = "items")]
@@ -42,81 +42,13 @@ mod server;
 #[cfg(feature = "server")]
 pub use server::Health;
 
-/// Failures omit request URLs, tokens and response bodies.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum Error {
-    /// A required environment variable is missing or not valid UTF-8.
-    Environment(&'static str),
-    /// No resource matched the exact name, title or field identifier.
-    NotFound,
-    /// More than one resource matched. Use a unique ID instead.
-    Ambiguous,
-    /// The requested field exists but has no value.
-    MissingValue,
-    /// Expected a field reference with a vault, item, optional section and field.
-    InvalidReference,
-    /// The API returned a different resource or a title changed during lookup.
-    LookupMismatch,
-    /// The server URL is invalid or uses insecure remote HTTP.
-    InvalidHost,
-    /// The token is empty or contains invalid characters.
-    InvalidToken,
-    /// A resource ID is empty or contains unsupported characters.
-    InvalidId,
-    /// The HTTP client could not send the request or read the response.
-    Transport,
-    /// The server returned a non-success status.
-    Http(StatusCode),
-    /// The response does not match the expected schema.
-    Decode,
-    /// The request exceeded the time limit.
-    Timeout,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Environment(key) => return write!(f, "missing or invalid {key}"),
-            Self::NotFound => "no matching resource",
-            Self::Ambiguous => "multiple matches, use a unique ID",
-            Self::MissingValue => "field has no value",
-            Self::InvalidReference => "invalid or unsupported Connect field reference",
-            Self::LookupMismatch => "API response does not match the requested resource",
-            Self::InvalidHost => "expected an HTTPS 1Password URL or loopback HTTP URL",
-            Self::InvalidToken => "invalid 1Password token",
-            Self::InvalidId => "invalid 1Password resource ID",
-            Self::Transport => "1Password transport failure",
-            Self::Http(status) => return write!(f, "1Password returned HTTP {status}"),
-            Self::Decode => "unexpected 1Password response",
-            Self::Timeout => "1Password request timed out",
-        })
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl Error {
-    /// HTTP status, if the server returned a non-success response.
-    pub fn status(&self) -> Option<StatusCode> {
-        match self {
-            Self::Http(status) => Some(*status),
-            _ => None,
-        }
-    }
-}
-
-impl From<reqwest::Error> for Error {
-    fn from(error: reqwest::Error) -> Self {
-        if error.is_timeout() {
-            Self::Timeout
-        } else if error.is_decode() {
-            Self::Decode
-        } else {
-            Self::Transport
-        }
-    }
-}
+mod error;
+mod transport;
+pub use error::Error;
+pub use transport::ClientConfig;
+#[cfg(feature = "oauth")]
+use transport::server_root;
+use transport::{json, send};
 
 /// Vault metadata.
 #[derive(Deserialize)]
@@ -199,71 +131,6 @@ redacted_debug!(Item, Field, Secret, Items<'_>);
 redacted_debug!(File, Files<'_>);
 #[cfg(feature = "server")]
 redacted_debug!(Health);
-
-/// Reusable connection settings. Credentials are supplied at construction time.
-#[derive(Clone, Debug)]
-pub struct ClientConfig {
-    /// Overall request timeout, including the response body. Defaults to 30 seconds.
-    pub timeout: Duration,
-}
-
-impl Default for ClientConfig {
-    fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(30),
-        }
-    }
-}
-
-impl ClientConfig {
-    /// Read OP_CONNECT_HOST and OP_CONNECT_TOKEN once and build a client.
-    pub fn from_env(&self) -> Result<Client, Error> {
-        let read = |key: &'static str| std::env::var(key).map_err(|_| Error::Environment(key));
-        self.bearer(&read("OP_CONNECT_HOST")?, &read("OP_CONNECT_TOKEN")?)
-    }
-
-    /// Connect to a trusted server root using a raw Connect token.
-    pub fn bearer(&self, host: &str, token: &str) -> Result<Client, Error> {
-        let base = server_root(host)?;
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(Error::InvalidToken);
-        }
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::InvalidToken)?;
-        authorization.set_sensitive(true);
-        let http = self.http()?;
-        Ok(Client {
-            http,
-            base,
-            authorization,
-        })
-    }
-}
-
-fn server_root(host: &str) -> Result<Url, Error> {
-    let base = Url::parse(host).map_err(|_| Error::InvalidHost)?;
-    let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if !(base.scheme() == "https" || (local && base.scheme() == "http"))
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
-        return Err(Error::InvalidHost);
-    }
-    Ok(base)
-}
-
-impl ClientConfig {
-    fn http(&self) -> Result<reqwest::Client, Error> {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("onepassword-sdk/", env!("CARGO_PKG_VERSION")))
-            .timeout(self.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        Ok(http)
-    }
-}
 
 fn validate_id(id: &str) -> Result<(), Error> {
     if id.is_empty()
@@ -370,17 +237,4 @@ fn filtered(request: RequestBuilder, key: &str, term: Option<&str>) -> RequestBu
         Some(term) => request.query(&[("filter", format!("{key} eq {}", Value::from(term)))]),
         None => request,
     }
-}
-
-async fn send(request: RequestBuilder) -> Result<Response, Error> {
-    let response = request.send().await?;
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(Error::Http(response.status()))
-    }
-}
-
-async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
-    Ok(send(request).await?.json().await?)
 }
