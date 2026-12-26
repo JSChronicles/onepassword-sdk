@@ -37,6 +37,8 @@ pub enum Error {
     },
     /// The response does not match the expected schema.
     Decode,
+    /// A downstream writer failed during an attachment download.
+    Write(std::io::ErrorKind),
     /// The request exceeded the time limit.
     Timeout,
 }
@@ -58,6 +60,7 @@ impl fmt::Display for Error {
             Self::Transport => "1Password transport failure",
             Self::Http { status, .. } => return write!(f, "1Password returned HTTP {status}"),
             Self::Decode => "unexpected 1Password response",
+            Self::Write(kind) => return write!(f, "attachment write failed ({kind})"),
             Self::Timeout => "1Password request timed out",
         })
     }

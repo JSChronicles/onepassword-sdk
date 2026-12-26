@@ -36,7 +36,7 @@ pub use items::{Field, Item, Items, Secret};
 #[cfg(feature = "files")]
 mod files;
 #[cfg(feature = "files")]
-pub use files::{File, Files};
+pub use files::{Download, File, Files};
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
@@ -145,7 +145,7 @@ redacted_debug!(AdminClient);
 #[cfg(feature = "items")]
 redacted_debug!(Item, Field, Secret, Items<'_>);
 #[cfg(feature = "files")]
-redacted_debug!(File, Files<'_>);
+redacted_debug!(Download, File, Files<'_>);
 #[cfg(feature = "server")]
 redacted_debug!(Health);
 

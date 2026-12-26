@@ -607,3 +607,18 @@ async fn batch_reuses_items_and_keeps_failures_in_order() {
     assert!(matches!(results[4], Err(Error::NotFound)));
     handle.join().unwrap();
 }
+#[cfg(feature = "files")]
+#[tokio::test]
+async fn stream_binary_content_with_backpressure() {
+    let (client, req) = server("200 OK", b"\0private\xff");
+    let stream = client.files("v", "i").stream("f").await.unwrap();
+    assert!(!format!("{stream:?}").contains("private"));
+    let mut output = Vec::new();
+    assert_eq!(stream.copy_to(&mut output).await.unwrap(), 9);
+    assert_eq!(output, b"\0private\xff");
+    assert!(req.join().unwrap().line.contains("/files/f/content"));
+    let (client, req) = server("200 OK", b"");
+    let mut stream = client.stream_file("v", "i", "f").await.unwrap();
+    assert!(stream.chunk().await.unwrap().is_none());
+    req.join().unwrap();
+}
