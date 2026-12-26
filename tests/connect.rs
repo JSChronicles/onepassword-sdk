@@ -537,6 +537,8 @@ async fn builder_configures_only_selected_apis() {
 }
 #[tokio::test]
 async fn retry_get_and_preserve_rate_limit() {
+    #[cfg(feature = "observability")]
+    let before = onepassword_sdk::observability::snapshot();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     let handle = thread::spawn(move || {
@@ -559,6 +561,14 @@ async fn retry_get_and_preserve_rate_limit() {
     let err = client.list_vaults(None).await.unwrap_err();
     assert_eq!(err.retry_after(), Some(Duration::from_secs(60)));
     assert_eq!(err.status().unwrap().as_u16(), 429);
+    #[cfg(feature = "observability")]
+    {
+        let after = onepassword_sdk::observability::snapshot();
+        assert!(after.attempts >= before.attempts + 3);
+        assert!(after.retries > before.retries);
+        assert!(after.failures >= before.failures + 2);
+        assert!(after.rate_limits >= before.rate_limits + 2);
+    }
     handle.join().unwrap();
 }
 #[cfg(feature = "items")]
