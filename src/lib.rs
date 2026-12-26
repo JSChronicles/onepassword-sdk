@@ -144,19 +144,21 @@ macro_rules! redacted_debug {
     )+};
 }
 redacted_debug!(Client, Vault);
+#[cfg(feature = "events")]
+pub mod events;
 #[cfg(feature = "oauth")]
 pub mod oauth;
 #[cfg(feature = "users")]
 pub mod users;
-#[cfg(feature = "users")]
-/// Regional Users API client bound to an account and OAuth access token.
+#[cfg(any(feature = "events", feature = "users"))]
+/// Regional Users and Events API client bound to an account and OAuth access token.
 #[derive(Clone)]
 pub struct AdminClient {
     client: Client,
     account: String,
 }
 
-#[cfg(feature = "users")]
+#[cfg(any(feature = "events", feature = "users"))]
 impl AdminClient {
     /// Supply a trusted regional API root, account ID and raw OAuth access token.
     pub fn new(host: &str, account: &str, token: &str) -> Result<Self, Error> {
@@ -168,7 +170,7 @@ impl AdminClient {
     }
 }
 
-#[cfg(feature = "users")]
+#[cfg(any(feature = "events", feature = "users"))]
 /// One page of results. The token is opaque and may contain sensitive metadata.
 #[derive(Deserialize)]
 pub struct Page<T> {
@@ -177,13 +179,13 @@ pub struct Page<T> {
     /// Continuation token, if supplied.
     pub next_page_token: Option<String>,
 }
-#[cfg(feature = "users")]
+#[cfg(any(feature = "events", feature = "users"))]
 impl<T> fmt::Debug for Page<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Page").finish_non_exhaustive()
     }
 }
-#[cfg(feature = "users")]
+#[cfg(any(feature = "events", feature = "users"))]
 redacted_debug!(AdminClient);
 #[cfg(feature = "items")]
 redacted_debug!(Item, Field, Secret, Items<'_>);

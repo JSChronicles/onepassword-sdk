@@ -84,3 +84,39 @@ async fn user_pages_and_actions() {
         );
     }
 }
+#[cfg(feature = "events")]
+#[tokio::test]
+async fn audit_events_resume_without_time_bounds() {
+    use onepassword_sdk::{AdminClient, events::EventQuery};
+    let (host,req)=mock_server("200 OK",br#"{"results":[{"id":"id","action":"report.view","insert_time":"2026-01-01T00:00:00Z","context":{"name":"private"}}],"next_page_token":"a+b"}"#);
+    let page = AdminClient::new(&host, "acct", "token")
+        .unwrap()
+        .audit_events(
+            EventQuery::Window {
+                start_time: Some("2025-01-01T00:00:00Z"),
+                end_time: None,
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.results[0].metadata["context"]["name"], "private");
+    assert_eq!(
+        req.join().unwrap().line,
+        "GET /proxy/v3/accounts/acct/audit-events?max_page_size=100&start_time=2025-01-01T00%3A00%3A00Z HTTP/1.1"
+    );
+    let (host, req) = mock_server("200 OK", br#"{"results":[]}"#);
+    let last = AdminClient::new(&host, "acct", "token")
+        .unwrap()
+        .audit_events(
+            EventQuery::Continue(page.next_page_token.as_deref().unwrap()),
+            100,
+        )
+        .await
+        .unwrap();
+    assert!(last.results.is_empty());
+    assert_eq!(
+        req.join().unwrap().line,
+        "GET /proxy/v3/accounts/acct/audit-events?max_page_size=100&page_token=a%2Bb HTTP/1.1"
+    );
+}

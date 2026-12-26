@@ -17,7 +17,8 @@ all-features = true
 
 [features]
 default = ["full", "cli"]
-full = ["items", "files", "server", "users"]
+full = ["items", "files", "server", "users", "events"]
+events = ["oauth"]
 users = ["oauth"]
 oauth = ["reqwest/form"]
 cli = ["dep:tokio"]
