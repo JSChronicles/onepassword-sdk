@@ -94,17 +94,30 @@ pub mod users;
 /// Regional Users and Events API client bound to an account and OAuth access token.
 #[derive(Clone)]
 pub struct AdminClient {
-    client: Client,
+    auth: auth::Auth,
     account: String,
 }
 
 #[cfg(any(feature = "events", feature = "users"))]
+mod auth;
+#[cfg(any(feature = "users", feature = "events"))]
 impl AdminClient {
+    async fn client(&self) -> Result<Client, Error> {
+        self.auth.client().await
+    }
+    /// Renew access tokens on demand using the regional OAuth application.
+    pub fn managed(host: &str, account: &str, id: &str, secret: &str) -> Result<Self, Error> {
+        validate_id(account)?;
+        Ok(Self {
+            auth: auth::Auth::managed(host, id, secret, ClientConfig::default())?,
+            account: account.into(),
+        })
+    }
     /// Supply a trusted regional API root, account ID and raw OAuth access token.
     pub fn new(host: &str, account: &str, token: &str) -> Result<Self, Error> {
         validate_id(account)?;
         Ok(Self {
-            client: Client::new(host, token)?,
+            auth: auth::Auth::Fixed(Client::new(host, token)?),
             account: account.into(),
         })
     }

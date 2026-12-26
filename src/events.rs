@@ -40,7 +40,8 @@ impl AdminClient {
         max_page_size: u16,
     ) -> Result<Page<AuditEvent>, Error> {
         let req = self
-            .client
+            .client()
+            .await?
             .endpoint(
                 Method::GET,
                 &["v3", "accounts"],

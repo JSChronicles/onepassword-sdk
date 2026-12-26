@@ -186,3 +186,32 @@ async fn billing_operations() {
         "DELETE /proxy/api/v1/partners/accounts/uid HTTP/1.1"
     );
 }
+#[cfg(feature = "users")]
+#[tokio::test]
+async fn managed_clients_share_and_renew_tokens() {
+    let listener = super::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = super::thread::spawn(move || {
+        for (token, count) in [("first", 2), ("second", 1)] {
+            let body =
+                format!(r#"{{"access_token":"{token}","expires_in":1,"token_type":"Bearer"}}"#);
+            let r = super::respond(&listener, "200 OK", body.as_bytes());
+            assert!(r.line.contains("/v1/oauth/token"));
+            for _ in 0..count {
+                let r = super::respond(&listener, "200 OK", br#"{"results":[]}"#);
+                assert!(r.headers.contains(&format!("Bearer {token}")));
+            }
+        }
+    });
+    let sdk = onepassword_sdk::OnePassword::builder()
+        .oauth(&host, "acct", "id", "secret")
+        .build()
+        .unwrap();
+    let client = sdk.admin().unwrap();
+    let other = client.clone();
+    let query = Default::default();
+    tokio::try_join!(client.list_users(&query), other.list_users(&query)).unwrap();
+    tokio::time::sleep(super::Duration::from_secs(1)).await;
+    client.list_users(&query).await.unwrap();
+    handle.join().unwrap();
+}

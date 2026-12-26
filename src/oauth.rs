@@ -40,13 +40,21 @@ redacted_debug!(OAuthClient, AccessToken, TokenInfo);
 impl OAuthClient {
     /// Supply the regional API root and the OAuth application's ID and secret.
     pub fn new(host: &str, id: &str, secret: &str) -> Result<Self, Error> {
+        Self::configured(host, id, secret, &ClientConfig::default())
+    }
+    pub(crate) fn configured(
+        host: &str,
+        id: &str,
+        secret: &str,
+        config: &ClientConfig,
+    ) -> Result<Self, Error> {
         let base = server_root(host)?;
         super::validate_id(id)?;
         if secret.is_empty() {
             return Err(Error::InvalidToken);
         }
         Ok(Self {
-            http: ClientConfig::default().http()?,
+            http: config.http()?,
             base,
             id: id.into(),
             secret: secret.into(),
