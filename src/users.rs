@@ -44,6 +44,26 @@ pub struct UserQuery<'a> {
 redacted_debug!(User, UserQuery<'_>);
 
 impl AdminClient {
+    /// Stream pages lazily, preserving the filter and requested page size.
+    pub fn user_pages<'a>(
+        &'a self,
+        query: UserQuery<'a>,
+    ) -> impl futures_util::Stream<Item = Result<Page<User>, Error>> + 'a {
+        let UserQuery {
+            filter,
+            max_page_size,
+            page_token,
+        } = query;
+        crate::pagination::pages(page_token, move |token| async move {
+            self.list_users(&UserQuery {
+                filter,
+                max_page_size,
+                page_token: token.as_deref(),
+            })
+            .await
+        })
+    }
+
     /// List one page of users.
     pub async fn list_users(&self, query: &UserQuery<'_>) -> Result<Page<User>, Error> {
         let req = self

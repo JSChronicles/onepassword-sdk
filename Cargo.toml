@@ -19,15 +19,16 @@ all-features = true
 default = ["full", "cli"]
 full = ["items", "files", "server", "users", "events", "partnership"]
 partnership = []
-events = ["oauth"]
-users = ["oauth"]
+events = ["oauth", "dep:futures-util"]
+users = ["oauth", "dep:futures-util"]
 oauth = ["reqwest/form", "tokio/sync"]
 cli = ["tokio/macros","tokio/rt"]
 items = []
 files = []
-server = []
+server = ["dep:futures-util"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 tokio = { version = "1", features = ["time"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 serde = { version = "1", features = ["derive"] }

@@ -257,3 +257,5 @@ fn filtered(request: RequestBuilder, key: &str, term: Option<&str>) -> RequestBu
         None => request,
     }
 }
+#[cfg(any(feature = "users", feature = "events"))]
+mod pagination;

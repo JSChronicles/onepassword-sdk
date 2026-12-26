@@ -19,6 +19,7 @@ pub struct AuditEvent {
 }
 
 /// Start a query by insertion time or resume from a previous response.
+#[derive(Clone, Copy)]
 pub enum EventQuery<'a> {
     /// Initial page. Both RFC 3339 bounds are exclusive.
     Window {
@@ -33,6 +34,25 @@ pub enum EventQuery<'a> {
 redacted_debug!(AuditEvent, EventQuery<'_>);
 
 impl AdminClient {
+    /// Stream audit pages, sending time bounds only on the first request.
+    pub fn audit_pages<'a>(
+        &'a self,
+        query: EventQuery<'a>,
+        size: u16,
+    ) -> impl futures_util::Stream<Item = Result<Page<AuditEvent>, Error>> + 'a {
+        let initial = match query {
+            EventQuery::Window { .. } => None,
+            EventQuery::Continue(token) => Some(token),
+        };
+        crate::pagination::pages(initial, move |token| async move {
+            self.audit_events(
+                token.as_deref().map(EventQuery::Continue).unwrap_or(query),
+                size,
+            )
+            .await
+        })
+    }
+
     /// Fetch one page of audit events. Use 0 for the server default or up to 1000.
     pub async fn audit_events(
         &self,
