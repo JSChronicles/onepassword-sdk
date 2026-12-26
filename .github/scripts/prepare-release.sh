@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Run on a clean, disposable checkout of main, without app credentials.
+set -euo pipefail
+version() { sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1; }
+baseline="v$(version)"
+if [[ -z "$(git tag --list 'v[0-9]*')" ]]; then
+  if [[ -n "${INITIAL_TAG:-}" ]]; then
+    [[ "$INITIAL_TAG" == "$baseline" && "$baseline" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    echo "initial_tag=$baseline" >> "$GITHUB_OUTPUT"
+  else
+    echo "No local SDK release yet. Follow docs/RELEASING.md to establish $baseline."
+  fi
+  exit 0
+fi
+if [[ -n "${INITIAL_TAG:-}" ]]; then
+  echo "Initial release requires a repository without version tags" >&2
+  exit 1
+fi
+git merge-base --is-ancestor "refs/tags/$baseline" HEAD
+if [[ $(git describe --tags --abbrev=0 --match 'v[0-9]*') != "$baseline" ]]; then
+  echo "Cargo.toml does not match the latest reachable release tag" >&2
+  exit 1
+fi
+echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+
+# Semantic Release emits the previous tag even for a no-op. Only expose new tags.
+env -u GITHUB_OUTPUT uvx --from python-semantic-release==10.7.0 semantic-release -c .github/releaserc.toml version \
+  --no-commit --no-tag --no-push --no-vcs-release --skip-build
+tag="v$(version)"
+if [[ $tag == "$baseline" ]]; then
+  echo "No release for this push"
+  exit 0
+fi
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+cargo update --workspace
+echo "tag=$tag" >> "$GITHUB_OUTPUT"
