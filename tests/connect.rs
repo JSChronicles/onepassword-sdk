@@ -368,3 +368,130 @@ async fn scoped_writes_send_login_and_minimal_title_patch() {
         json!([{"op":"replace","path":"/title","value":"New"}])
     );
 }
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn mismatched_resource_ids_never_return_secrets() {
+    for body in [
+        br#"{"id":"other","category":"LOGIN","title":"DB","fields":[{"id":"p","type":"STRING","value":"private"}]}"#.as_slice(),
+        br#"{"id":"i","category":"LOGIN","title":"DB","vault":{"id":"other"},"fields":[{"id":"p","type":"STRING","value":"private"}]}"#,
+    ] {
+        let (client, request) = server("200 OK", body);
+        assert!(matches!(client.read_secret("v","i","p").await,Err(Error::LookupMismatch)));
+        request.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn wrong_vault_is_rejected() {
+    let (client, request) = server("200 OK", br#"{"id":"other","name":"private"}"#);
+    assert!(matches!(
+        client.vaults().get("v").await,
+        Err(Error::LookupMismatch)
+    ));
+    request.join().unwrap();
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn renamed_item_does_not_satisfy_a_title_lookup() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        respond(
+            &listener,
+            "200 OK",
+            br#"[{"id":"i","title":"DB","category":"LOGIN"}]"#,
+        );
+        respond(
+            &listener,
+            "200 OK",
+            br#"{"id":"i","title":"Changed","category":"LOGIN"}"#,
+        );
+    });
+    let client = Client::new(&host, "test-token").unwrap();
+    assert!(matches!(
+        client.items("v").by_title("DB").await,
+        Err(Error::LookupMismatch)
+    ));
+    handle.join().unwrap();
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn invalid_references_are_rejected_locally_and_redacted() {
+    let client = Client::new("http://127.0.0.1:1", "test-token").unwrap();
+    for reference in [
+        "op://private",
+        "op://private/i",
+        "op://private//p",
+        "op://private/i/ ",
+        "op://private/i/p?attribute=otp",
+        "op://private/i/p/extra/part",
+        "https://private/i/p",
+        "op://private/i/p%20x",
+    ] {
+        let error = client.resolve_secret(reference).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidReference));
+        assert!(!format!("{error:?} {error}").contains("private"));
+    }
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn references_match_by_name_id_and_section_without_guessing() {
+    for (reference, expected) in [
+        ("op://dev/Deploy/Prod/API key", Some("production")),
+        ("OP://v/i/s2/f2", Some("test")),
+        ("op://DEV/deploy/f2", Some("test")),
+        ("op://dev/deploy/api key", None),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let vaults = respond(&listener, "200 OK", br#"[{"id":"v","name":"Dev"}]"#);
+            let items = respond(
+                &listener,
+                "200 OK",
+                br#"[{"id":"i","title":"Deploy","category":"LOGIN"}]"#,
+            );
+            let full = respond(&listener,"200 OK",br#"{"id":"i","title":"Deploy","category":"LOGIN","vault":{"id":"v"},
+               "sections":[{"id":"s1","label":"prod"},{"id":"s2","label":"testing"}],
+               "fields":[
+                 {"id":"f1","type":"CONCEALED","section":{"id":"s1"},"label":"API key","value":"production"},
+                 {"id":"f2","type":"CONCEALED","section":{"id":"s2"},"label":"API key","value":"test"}
+               ]}"#);
+            [vaults.line, items.line, full.line]
+        });
+        let result = Client::new(&host, "test-token")
+            .unwrap()
+            .resolve_secret(reference)
+            .await;
+        match expected {
+            Some(value) => assert_eq!(result.unwrap().expose(), value),
+            None => assert!(matches!(result, Err(Error::Ambiguous))),
+        }
+        assert_eq!(
+            handle.join().unwrap(),
+            [
+                "GET /v1/vaults HTTP/1.1",
+                "GET /v1/vaults/v/items HTTP/1.1",
+                "GET /v1/vaults/v/items/i HTTP/1.1"
+            ]
+        );
+    }
+}
+
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn reference_id_and_name_collision_is_ambiguous() {
+    let (client, request) = server(
+        "200 OK",
+        br#"[{"id":"v","name":"Dev"},{"id":"other","name":"V"}]"#,
+    );
+    assert!(matches!(
+        client.resolve_secret("op://v/i/p").await,
+        Err(Error::Ambiguous)
+    ));
+    request.join().unwrap();
+}

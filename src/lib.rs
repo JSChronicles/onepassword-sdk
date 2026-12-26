@@ -26,6 +26,8 @@ use serde_json::{Map, Value};
 #[cfg(feature = "items")]
 mod items;
 #[cfg(feature = "items")]
+mod references;
+#[cfg(feature = "items")]
 pub use items::{Field, Item, Items, Secret};
 #[cfg(feature = "files")]
 mod files;
@@ -48,6 +50,10 @@ pub enum Error {
     Ambiguous,
     /// The requested field exists but has no value.
     MissingValue,
+    /// Expected a field reference with a vault, item, optional section and field.
+    InvalidReference,
+    /// Connect returned a different resource or a title changed during lookup.
+    LookupMismatch,
     /// The server URL is invalid or uses insecure remote HTTP.
     InvalidHost,
     /// The token is empty or contains invalid characters.
@@ -71,6 +77,8 @@ impl fmt::Display for Error {
             Self::NotFound => "no matching resource",
             Self::Ambiguous => "multiple matches, use a unique ID",
             Self::MissingValue => "field has no value",
+            Self::InvalidReference => "invalid or unsupported Connect field reference",
+            Self::LookupMismatch => "Connect response does not match the requested resource",
             Self::InvalidHost => "expected an HTTPS Connect URL or loopback HTTP URL",
             Self::InvalidToken => "invalid Connect token",
             Self::InvalidId => "invalid Connect resource ID",
@@ -273,7 +281,11 @@ impl Client {
 
     /// Fetch one vault by ID.
     pub async fn get_vault(&self, vault: &str) -> Result<Vault, Error> {
-        json(self.request(Method::GET, &["vaults", vault])?).await
+        let result: Vault = json(self.request(Method::GET, &["vaults", vault])?).await?;
+        if result.id != vault {
+            return Err(Error::LookupMismatch);
+        }
+        Ok(result)
     }
 }
 

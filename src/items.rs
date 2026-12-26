@@ -45,7 +45,17 @@ impl Client {
 
     /// Fetch a full item, including secret fields.
     pub async fn get_item(&self, vault: &str, item: &str) -> Result<Item, Error> {
-        json(self.request(Method::GET, &["vaults", vault, "items", item])?).await
+        let result: Item =
+            json(self.request(Method::GET, &["vaults", vault, "items", item])?).await?;
+        if result.id != item
+            || result
+                .metadata
+                .get("vault")
+                .is_some_and(|parent| parent.get("id").and_then(Value::as_str) != Some(vault))
+        {
+            return Err(Error::LookupMismatch);
+        }
+        Ok(result)
     }
 
     /// Create an item from a Connect FullItem object including vault.id and category.
@@ -103,6 +113,11 @@ impl Secret {
 }
 
 impl Item {
+    pub(crate) fn into_secret(self, matches: impl Fn(&Field) -> bool) -> Result<Secret, Error> {
+        let field = super::unique(self.fields.into_iter().filter(matches))?;
+        field.value.map(Secret).ok_or(Error::MissingValue)
+    }
+
     /// Find one field by ID. This operates locally on a full item.
     pub fn field(&self, id: &str) -> Result<&Field, Error> {
         super::unique(self.fields.iter().filter(|field| field.id == id))
@@ -150,8 +165,7 @@ impl Client {
     /// Read one field by vault, item and field IDs in a single request.
     pub async fn read_secret(&self, vault: &str, item: &str, field: &str) -> Result<Secret, Error> {
         let full = self.get_item(vault, item).await?;
-        let matched = super::unique(full.fields.into_iter().filter(|entry| entry.id == field))?;
-        matched.value.map(Secret).ok_or(Error::MissingValue)
+        full.into_secret(|entry| entry.id == field)
     }
 }
 
@@ -177,7 +191,15 @@ impl Items<'_> {
     pub async fn by_title(&self, title: &str) -> Result<Item, Error> {
         let summaries = self.client.list_items(self.vault, Some(title)).await?;
         let summary = super::unique(summaries.into_iter().filter(|item| item.title == title))?;
-        self.get(&summary.id).await
+        self.get_summary(&summary).await
+    }
+
+    pub(crate) async fn get_summary(&self, summary: &Item) -> Result<Item, Error> {
+        let item = self.get(&summary.id).await?;
+        if item.title != summary.title {
+            return Err(Error::LookupMismatch);
+        }
+        Ok(item)
     }
 
     /// Create a login with username and concealed password fields.
