@@ -1,5 +1,6 @@
-use crate::{Client, Error, Secret, unique};
+use crate::{Client, Error, Item, Secret, Vault, unique};
 use serde_json::Value;
+use std::collections::HashMap;
 
 struct Reference<'a> {
     vault: &'a str,
@@ -59,23 +60,63 @@ impl Client {
     /// # Ok(()) }
     /// ```
     pub async fn resolve_secret(&self, reference: &str) -> Result<Secret, Error> {
+        Batch::default().resolve(self, reference).await
+    }
+
+    /// Resolve references sequentially with one result per input, in order.
+    /// Successful lookups are shared only within this call, including full items.
+    pub async fn resolve_many<I, S>(&self, references: I) -> Vec<Result<Secret, Error>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut batch = Batch::default();
+        let mut results = Vec::new();
+        for reference in references {
+            results.push(batch.resolve(self, reference.as_ref()).await);
+        }
+        results
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    vaults: Option<Vec<Vault>>,
+    summaries: HashMap<String, Vec<Item>>,
+    full: HashMap<(String, String), Item>,
+}
+
+impl Batch {
+    async fn resolve(&mut self, client: &Client, reference: &str) -> Result<Secret, Error> {
         let key = Reference::parse(reference)?;
+        let vaults = match &self.vaults {
+            Some(vaults) => vaults,
+            None => self.vaults.insert(client.vaults().list().await?),
+        };
         let vault = unique(
-            self.vaults()
-                .list()
-                .await?
-                .into_iter()
-                .filter(|vault| matches_name(key.vault, &vault.id, Some(&vault.name))),
+            vaults
+                .iter()
+                .filter(|v| matches_name(key.vault, &v.id, Some(&v.name))),
         )?;
-        let items = self.items(&vault.id);
+        let items = client.items(&vault.id);
+        let summaries = match self.summaries.entry(vault.id.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(items.list().await?),
+        };
         let summary = unique(
-            items
-                .list()
-                .await?
-                .into_iter()
-                .filter(|item| matches_name(key.item, &item.id, Some(&item.title))),
+            summaries
+                .iter()
+                .filter(|i| matches_name(key.item, &i.id, Some(&i.title))),
         )?;
-        let item = items.get_summary(&summary).await?;
+        let item = match self.full.entry((vault.id.clone(), summary.id.clone())) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(items.get_summary(summary).await?)
+            }
+        };
+        if item.title != summary.title {
+            return Err(Error::LookupMismatch);
+        }
         let section_id = key
             .section
             .map(|name| {
@@ -97,7 +138,7 @@ impl Client {
                     .ok_or(Error::Decode)
             })
             .transpose()?;
-        item.into_secret(|field| {
+        let field = unique(item.fields.iter().filter(|field| {
             section_id.as_deref().is_none_or(|id| {
                 field.metadata.get("section").and_then(|s| s["id"].as_str()) == Some(id)
             }) && matches_name(
@@ -105,6 +146,7 @@ impl Client {
                 &field.id,
                 field.metadata.get("label").and_then(Value::as_str),
             )
-        })
+        }))?;
+        field.value.clone().map(Secret).ok_or(Error::MissingValue)
     }
 }

@@ -98,7 +98,7 @@ impl Client {
 }
 
 /// Owned field value with redacted Debug output. The plaintext remains in memory.
-pub struct Secret(String);
+pub struct Secret(pub(crate) String);
 
 impl Secret {
     /// Borrow the plaintext to pass it to another API.

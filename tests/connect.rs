@@ -576,3 +576,34 @@ async fn never_replay_writes() {
     assert_eq!(err.status().unwrap().as_u16(), 503);
     req.join().unwrap();
 }
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn batch_reuses_items_and_keeps_failures_in_order() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        respond(&listener, "200 OK", br#"[{"id":"v","name":"Dev"}]"#);
+        respond(
+            &listener,
+            "200 OK",
+            br#"[{"id":"i","title":"Login","category":"LOGIN"}]"#,
+        );
+        respond(&listener,"200 OK",br#"{"id":"i","title":"Login","category":"LOGIN","fields":[{"id":"a","type":"STRING","value":"one"},{"id":"b","type":"CONCEALED","value":"two"}]}"#);
+    });
+    let client = Client::new(&host, "token").unwrap();
+    let results = client
+        .resolve_many([
+            "op://Dev/Login/a",
+            "invalid",
+            "op://v/i/b",
+            "op://Dev/Login/a",
+            "op://v/i/c",
+        ])
+        .await;
+    assert_eq!(results[0].as_ref().unwrap().expose(), "one");
+    assert!(matches!(results[1], Err(Error::InvalidReference)));
+    assert_eq!(results[2].as_ref().unwrap().expose(), "two");
+    assert_eq!(results[3].as_ref().unwrap().expose(), "one");
+    assert!(matches!(results[4], Err(Error::NotFound)));
+    handle.join().unwrap();
+}
