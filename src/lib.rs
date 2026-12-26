@@ -29,6 +29,9 @@ use serde_json::{Map, Value};
 
 #[cfg(feature = "items")]
 mod items;
+
+#[cfg(feature = "items")]
+pub use models::{Category, FieldKind, ItemFilter, NewItem};
 #[cfg(feature = "items")]
 mod references;
 #[cfg(feature = "items")]
@@ -83,6 +86,8 @@ macro_rules! redacted_debug {
 }
 redacted_debug!(Client, Vault);
 mod builder;
+#[cfg(feature = "items")]
+mod models;
 pub use builder::{Builder, OnePassword};
 #[cfg(feature = "events")]
 pub mod events;

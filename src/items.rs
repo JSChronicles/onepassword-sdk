@@ -11,7 +11,7 @@ pub struct Item {
     /// Display title.
     pub title: String,
     /// Category such as LOGIN.
-    pub category: String,
+    pub category: crate::Category,
     /// Full item fields, omitted from summaries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
@@ -27,7 +27,7 @@ pub struct Field {
     pub id: String,
     /// Field type such as CONCEALED.
     #[serde(rename = "type")]
-    pub kind: String,
+    pub kind: crate::FieldKind,
     /// Plaintext value if returned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -172,8 +172,8 @@ impl Client {
 /// Item operations scoped to a vault. The handle borrows the existing client.
 #[derive(Clone, Copy)]
 pub struct Items<'a> {
-    client: &'a Client,
-    vault: &'a str,
+    pub(crate) client: &'a Client,
+    pub(crate) vault: &'a str,
 }
 
 impl Items<'_> {
@@ -209,16 +209,8 @@ impl Items<'_> {
         username: &str,
         password: &str,
     ) -> Result<Item, Error> {
-        let body = serde_json::json!({
-            "vault": {"id": self.vault},
-            "category": "LOGIN",
-            "title": title,
-            "fields": [
-                {"id":"username", "type":"STRING", "purpose":"USERNAME", "label":"username", "value": username},
-                {"id":"password", "type":"CONCEALED", "purpose":"PASSWORD", "label":"password", "value": password}
-            ]
-        });
-        self.client.create_item(self.vault, &body).await
+        self.create(&crate::NewItem::login(title, username, password))
+            .await
     }
 
     /// Replace only the title, preserving all other fields.
