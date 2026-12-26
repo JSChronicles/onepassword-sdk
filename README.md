@@ -171,5 +171,5 @@ cargo build --locked --release
 ```
 
 Run `prek install` to enable local formatting and lint hooks.
-See the [repository setup](docs/GOVERNANCE.md), [release guide](docs/RELEASING.md),
+See the [repository setup](docs/GOVERNANCE.md),
 [security policy](docs/SECURITY.md), [changelog](CHANGELOG.md) and [MIT license](LICENSE).

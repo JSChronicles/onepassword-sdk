@@ -21,5 +21,3 @@ Dependabot token is read-only, maintainers must review and merge manually.
 Run `actionlint` and `gh actions-lock --verify` on workflow changes.
 Regenerate [actions.lock](../.github/workflows/actions.lock) with
 `gh actions-lock` after updating action versions.
-
-Follow [release setup](RELEASING.md) before tagging the first SDK release.

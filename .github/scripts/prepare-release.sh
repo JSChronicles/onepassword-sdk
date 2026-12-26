@@ -8,7 +8,7 @@ if [[ -z "$(git tag --list 'v[0-9]*')" ]]; then
     [[ "$INITIAL_TAG" == "$baseline" && "$baseline" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
     echo "initial_tag=$baseline" >> "$GITHUB_OUTPUT"
   else
-    echo "No local SDK release yet. Follow docs/RELEASING.md to establish $baseline."
+    echo "No version tags found. Skipping automatic release until $baseline exists."
   fi
   exit 0
 fi
