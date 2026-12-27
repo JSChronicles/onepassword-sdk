@@ -170,12 +170,8 @@ impl Account {
         &self,
         operation: impl FnOnce(&mut Session) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        let (guard, mut cancel) = oneshot::channel();
         let state = self.0.clone();
-        let task = tokio::task::spawn_blocking(move || {
-            if cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
-                return Err(Error::Timeout);
-            }
+        blocking(self.0.timeout, move |cancel| {
             let idle = state.idle.lock().map_err(|_| Error::CoreFailed)?.take();
             let mut session = if let Some(mut session) = idle {
                 session.runtime.cancellation(cancel);
@@ -193,15 +189,31 @@ impl Account {
                 let _ = extra.release();
             }
             Ok(output)
-        });
-        let result = tokio::time::timeout(self.0.timeout, task).await;
-        drop(guard);
-        result
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::CoreFailed)?
+        })
+        .await
     }
 }
 
+async fn blocking<T: Send + 'static>(
+    timeout: Duration,
+    work: impl FnOnce(oneshot::Receiver<()>) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    if timeout.is_zero() {
+        return Err(Error::Timeout);
+    }
+    let (guard, mut cancel) = oneshot::channel();
+    let task = tokio::task::spawn_blocking(move || {
+        if cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            return Err(Error::Timeout);
+        }
+        work(cancel)
+    });
+    let result = tokio::time::timeout(timeout, task).await;
+    drop(guard);
+    result
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::CoreFailed)?
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,4 +231,56 @@ mod tests {
         assert!(matches!(result, Err(Error::InvalidToken)));
         account.release().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn abort_signals_running_host() {
+    let (started, ready) = oneshot::channel();
+    let (done, finished) = oneshot::channel();
+    let handle = tokio::spawn(blocking(Duration::from_secs(10), move |cancel| {
+        started.send(()).unwrap();
+        assert!(cancel.blocking_recv().is_err());
+        done.send(()).unwrap();
+        Ok(())
+    }));
+    ready.await.unwrap();
+    handle.abort();
+    assert!(handle.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(2), finished)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cloned_accounts_reuse_idle_store() {
+    if CORE.is_empty() {
+        return;
+    }
+    let account = Account::new(
+        Zeroizing::new("ops_fixture".to_owned()),
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    // Seed an offline store to exercise checkout and return without signing in.
+    let runtime = tokio::task::spawn_blocking(|| Runtime::new(true))
+        .await
+        .unwrap()
+        .unwrap();
+    *account.0.idle.lock().unwrap() = Some(Session { runtime, id: 42 });
+    for client in [&account, &account.clone()] {
+        client
+            .run(|session| {
+                assert_eq!(session.id, 42);
+                let params = serde_json::json!({"secret_reference":"op://Dev/test/password"});
+                session
+                    .runtime
+                    .call("invoke", request(None, "ValidateSecretReference", params)?)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    let _ = account.release().await;
+    assert!(account.0.idle.lock().unwrap().is_none());
 }

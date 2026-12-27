@@ -1,5 +1,13 @@
 //! Service account operations using a build-time verified 1Password core.
+mod environments;
 mod host;
+mod items;
+mod resources;
+mod vaults;
+pub use environments::Environments;
+pub use items::Items;
+pub use resources::Response;
+pub use vaults::Vaults;
 mod session;
 use crate::Error;
 pub use session::Account;
@@ -54,11 +62,3 @@ mod tests {
         }
     }
 }
-mod resources;
-mod vaults;
-pub use resources::Response;
-pub use vaults::Vaults;
-mod items;
-pub use items::Items;
-mod environments;
-pub use environments::Environments;

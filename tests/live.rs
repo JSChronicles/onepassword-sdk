@@ -142,3 +142,24 @@ async fn service_account() -> Result<(), Error> {
     client.list_vaults().await?;
     Ok(())
 }
+
+#[cfg(feature = "embedded")]
+#[tokio::test]
+#[ignore = "requires the verified core and a scoped test service account"]
+async fn embedded_account() -> Result<(), Error> {
+    let sdk = onepassword_sdk::OnePassword::builder()
+        .service_account(&required("OP_SERVICE_ACCOUNT_TOKEN")?)
+        .build()?;
+    let reference = required("OP_TEST_REFERENCE")?;
+    let secret = sdk.secrets()?.resolve(&reference).await?;
+    if secret.expose().is_empty() {
+        return Err(Error::MissingValue);
+    }
+    let account = sdk.account()?;
+    let batch = account.resolve_many([reference.as_str()]).await;
+    if batch.into_iter().next().ok_or(Error::Decode)??.expose() != secret.expose() {
+        return Err(Error::LookupMismatch);
+    }
+    account.vaults().list(false).await?;
+    account.release().await
+}
