@@ -1,4 +1,5 @@
 //! Service account operations using a build-time verified 1Password core.
+mod host;
 use crate::Error;
 use std::sync::OnceLock;
 use wasmi::{Config, Engine, Module, StoreLimits, StoreLimitsBuilder};
@@ -34,14 +35,8 @@ fn limits() -> StoreLimits {
 /// Validate the compiled-in module without credentials or network access.
 pub async fn preflight() -> Result<(), Error> {
     tokio::task::spawn_blocking(|| {
-        let module = module()?;
-        let mut store = wasmi::Store::new(module.engine(), limits());
-        store.limiter(|limits| limits);
-        store.set_fuel(FUEL).map_err(|_| Error::CoreFailed)?;
-        for name in ["init_client", "invoke", "release_client"] {
-            module.get_export(name).ok_or(Error::CoreFailed)?;
-        }
-        Ok(())
+        let mut runtime=host::Runtime::new(true)?;
+        runtime.call("invoke",zeroize::Zeroizing::new(br#"{"invocation":{"parameters":{"name":"ValidateSecretReference","parameters":{"secret_reference":"op://Vault/Item/password"}}}}"#.to_vec()))?;        Ok(())
     })
     .await
     .map_err(|_| Error::CoreFailed)?

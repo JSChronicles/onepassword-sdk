@@ -25,7 +25,7 @@ users = ["oauth", "dep:futures-util"]
 oauth = ["reqwest/form", "tokio/sync"]
 cli = ["tokio/macros","tokio/rt"]
 items = []
-embedded = ["items", "dep:wasmi", "dep:sha2", "tokio/rt", "tokio/sync"]
+embedded = ["items", "dep:wasmi", "dep:sha2", "dep:getrandom", "dep:jiff", "tokio/macros", "tokio/rt", "tokio/sync"]
 service-account = ["items", "tokio/process", "tokio/io-util"]
 injection = ["items", "tokio/process"]
 files = ["dep:bytes", "tokio/io-util"]
@@ -35,7 +35,9 @@ server = ["dep:futures-util"]
 sha2 = { version = "0.11", optional = true }
 
 [dependencies]
-wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate"], optional = true }
+getrandom = { version = "0.4", optional = true }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform"], optional = true }
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"], optional = true }
 zeroize = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 bytes = { version = "1", optional = true }
