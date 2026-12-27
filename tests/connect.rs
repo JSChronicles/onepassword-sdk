@@ -884,3 +884,35 @@ async fn named_config_is_atomic_and_redacted() {
     }
     handle.join().unwrap();
 }
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn validation_reports_all_failures_without_values_or_references() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        respond(&listener, "200 OK", br#"[{"id":"v","name":"Dev"}]"#);
+        respond(
+            &listener,
+            "200 OK",
+            br#"[{"id":"i","title":"Login","category":"LOGIN"}]"#,
+        );
+        respond(&listener,"200 OK",br#"{"id":"i","title":"Login","category":"LOGIN","fields":[{"id":"a","type":"STRING","value":"private"},{"id":"b","type":"STRING","value":""}]}"#);
+    });
+    let client = Client::new(&host, "token").unwrap();
+    let errors = client
+        .secrets()
+        .validate(["op://v/i/a", "op://v/i/b", "private", "op://v/i/missing"])
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        errors.failures(),
+        [
+            (1, Error::MissingValue),
+            (2, Error::InvalidReference),
+            (3, Error::NotFound)
+        ]
+    ));
+    let msg = format!("{errors} {errors:?}");
+    assert!(!msg.contains("private") && !msg.contains("op://"));
+    handle.join().unwrap();
+}

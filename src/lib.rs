@@ -97,7 +97,7 @@ mod builder;
 #[cfg(feature = "items")]
 mod secrets;
 #[cfg(feature = "items")]
-pub use secrets::{SecretConfig, Secrets};
+pub use secrets::{SecretConfig, Secrets, ValidationErrors};
 #[cfg(feature = "items")]
 mod models;
 pub use builder::{Builder, OnePassword};
