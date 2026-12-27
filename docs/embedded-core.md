@@ -42,3 +42,86 @@ third-party notice inventory was found alongside the module. Confirm with
 Rust library is permitted, including any additional notices, before shipping
 it. Keep the binary out of Git and Cargo packages. Changing its encoding
 or compression would not change these obligations.
+
+## Build and verify
+
+Use the Go artifact only. The other observed releases were
+[JavaScript v0.6.0](https://github.com/1Password/onepassword-sdk-js/releases/tag/v0.6.0)
+and [Python v0.5.0](https://github.com/1Password/onepassword-sdk-python/releases/tag/v0.5.0).
+Their packaging is outside the compatibility contract.
+
+For local evaluation, review the terms and keep the upstream checkout and
+its notices together. These PowerShell commands run from this repository.
+A local copy of the exact file is sufficient when building offline.
+
+```powershell
+git clone --depth 1 --branch v0.5.0 https://github.com/1Password/onepassword-sdk-go.git target/upstream-go
+git -C target/upstream-go rev-parse HEAD
+$env:ONEPASSWORD_CORE_PATH = (Resolve-Path target/upstream-go/internal/wasm/core.wasm).Path
+Get-FileHash -Algorithm SHA256 $env:ONEPASSWORD_CORE_PATH
+cargo run --locked --no-default-features --features embedded --example preflight
+cargo test --locked --no-default-features --features embedded
+```
+
+The build script checks the length and digest of the same bytes it copies
+to Cargo's output directory. A mismatch stops compilation. An absent path
+allows documentation and unrelated features to build. Selecting an embedded
+account then returns `Error::CoreUnavailable`. Use the offline preflight in
+deployment builds to catch this before using credentials. No core path is
+read at runtime. Treat executables, build outputs and caches containing the
+module as copies subject to the same licensing review.
+
+For an opt-in read check set `OP_SERVICE_ACCOUNT_TOKEN` and a non-rotating
+`OP_TEST_REFERENCE` in a dedicated test account with vault list permission.
+
+```sh
+cargo run --locked --no-default-features --features embedded --example embedded
+cargo test --locked --no-default-features --features embedded --test live -- --ignored --exact embedded_account
+```
+
+## Behavior and limits
+
+- The first call initializes a client. Each account keeps one idle store.
+  Concurrent requests can create independent stores. No worker pool or
+  concurrency limit is added. Budget memory for each simultaneous call.
+  Drop all clones to discard the store or await `account.release()` after
+  outstanding calls to explicitly invoke the release export.
+- Tokio blocking tasks execute the interpreter. The caller's timeout covers
+  scheduling, initialization and the core call. Cancellation interrupts HTTP
+  and is polled between fuel grants during guest execution. Compilation and
+  synchronous host work may finish after cancellation. A timed-out mutation
+  may already have reached the server. Check its result before retrying.
+- Limits per store include one instance, one 256 MiB linear memory and one
+  table with at most 100,000 elements. A call has five billion fuel units,
+  50 MiB per message and a cumulative host allocation budget of 200 MiB.
+  File contents are buffered and base64 expansion counts toward the limit.
+- Only HTTPS subdomains of 1password.com, 1password.ca and 1password.eu on
+  the default port are accepted. Redirects and proxy discovery are disabled.
+  Development endpoints and external storage hosts are excluded.
+- Secret resolution uses the upstream parser. `embedded::validate_reference`
+  checks syntax offline. `secrets().validate(...)` resolves values and
+  checks for missing or empty secrets. Batch results retain input order.
+- Resource methods follow [upstream types.go](https://github.com/1Password/onepassword-sdk-go/blob/v0.5.0/types.go).
+  For example, `account.items().get(vault_id, item_id).await?.field("password", None)?`
+  reads a field by ID. Use `Response::decode` to deserialize other JSON.
+  The SDK wipes owned token, frame and response buffers and exported guest
+  memory on disposal. Caller JSON, decoded copies, allocator remnants,
+  interpreter internals and HTTP buffers may retain plaintext. Never log them.
+  Explicitly request only permissions needed by the application.
+
+## Updating the pin
+
+1. Review the new tag, commit, complete upstream notices and terms. Confirm
+   redistribution separately. Compare the official imports, exported
+   signatures, generated request names, payloads and response types.
+2. Verify the raw file against the approved source. Record its commit,
+   byte count and SHA-256 here and in build.rs. Update the SDK build ID
+   in session.rs from internal/release/version-build. Recheck allowlists
+   and resource limits. Never trust a checksum supplied by the build caller.
+3. Run offline and opt-in compatibility tests. Ensure a same-size modified
+   fixture fails the build and repeat the repository checks with and without
+   the path set. Inspect `cargo package --list` and the resulting archive.
+   Keep binaries out of the package until distribution is cleared.
+4. Measure the executable using the embedded example in release mode. The
+   v0.5.0 module alone measured 4,123,948 bytes with gzip locally. It is
+   embedded uncompressed to avoid decompression overhead.

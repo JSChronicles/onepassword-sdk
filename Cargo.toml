@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["onepassword", "secrets", "connect", "sdk", "async"]
 categories = ["api-bindings", "asynchronous"]
 publish = ["crates-io"]
-include = ["build.rs", "docs/1password-MIT.txt", "docs/embedded-core.md", "src/**", "examples/**", "tests/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "CHANGELOG.md", "Cargo.lock"]
+include = ["build.rs", "docs/1password-MIT.txt", "docs/embedded-core.md", "src/**/*.rs", "src/**/*.md", "examples/**/*.rs", "tests/**/*.rs", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "CHANGELOG.md", "Cargo.lock"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -77,3 +77,11 @@ required-features = ["items"]
 name = "service_account"
 harness = false
 required-features = ["service-account"]
+
+[[example]]
+name = "embedded"
+required-features = ["embedded"]
+
+[[example]]
+name = "preflight"
+required-features = ["embedded"]

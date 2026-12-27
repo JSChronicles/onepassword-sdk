@@ -58,7 +58,10 @@ code. Treat request IDs as support metadata.
 ### Select the secret backend
 
 `OnePassword::from_env()` reads `OP_SERVICE_ACCOUNT_TOKEN` when the optional
-`service-account` feature is enabled. You can pass it directly with
+`embedded` or `service-account` feature is enabled. Embedded builds need
+the pinned core at compile time. Select the embedded account with
+`sdk.account()?`. Pinning an executable with `op_path` selects the CLI
+when both features are enabled. Supply the token directly with
 `OnePassword::builder().service_account(token).build()?`. The CLI backend
 supports `list_vaults`, `get_vault`, `list_items` and `get_item` using IDs.
 For secret reads it invokes `op read --no-newline` and preserves whitespace.
