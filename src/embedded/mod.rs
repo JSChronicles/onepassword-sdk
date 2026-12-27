@@ -60,3 +60,5 @@ pub use resources::Response;
 pub use vaults::Vaults;
 mod items;
 pub use items::Items;
+mod environments;
+pub use environments::Environments;
