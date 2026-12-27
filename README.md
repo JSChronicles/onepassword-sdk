@@ -2,9 +2,71 @@
 
 [![Rust CI](https://github.com/JSChronicles/onepassword-sdk/actions/workflows/rust.yaml/badge.svg)](https://github.com/JSChronicles/onepassword-sdk/actions/workflows/rust.yaml)
 
-An unofficial async Rust client for 1Password. The CLI uses Connect. The
+An unofficial async Rust client for 1Password. The bundled CLI uses Connect. The
 library also supports OAuth, Users, Events v3 and Partnership on this branch.
 Use a local path dependency for the new APIs until the next release.
+
+## Authentication
+
+You don't need a personal 1Password username or password. Choose credentials
+for the APIs you use. `OnePassword::from_env()` reads these settings.
+
+| Authentication method | What you can access | Environment variables |
+| --- | --- | --- |
+| Connect access token | Vaults, items, secrets and files through a Connect server | `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` |
+| Service account token | Read secrets, vaults and items using the official `op` CLI with `service-account` enabled | `OP_SERVICE_ACCOUNT_TOKEN` |
+| OAuth 2.0 | Users and Events | `OP_API_HOST`, `OP_ACCOUNT_ID`, plus either `OP_CLIENT_ID` and `OP_CLIENT_SECRET` or `OP_ACCESS_TOKEN` |
+| Partnership bearer token | Partner billing accounts | `OP_BILLING_HOST`, `OP_PARTNER_TOKEN` |
+
+For vault secrets, choose Connect or a [service account](#service-account-quick-start).
+OAuth and partner credentials cannot read vault secrets.
+
+For OAuth, the SDK renews tokens automatically when you supply client
+credentials. If you set `OP_ACCESS_TOKEN`, it takes precedence and your
+application handles renewal.
+
+## Service account quick start
+
+Enable the optional `service-account` feature and install the
+[official 1Password CLI v2](https://www.1password.dev/cli/get-started).
+[Create a service account](https://www.1password.dev/service-accounts/get-started)
+with read access to the vaults you need. Supply `OP_SERVICE_ACCOUNT_TOKEN`
+through your deployment secret manager. No Connect server is required.
+
+```toml
+[dependencies]
+onepassword-sdk = { path = "../onepassword-sdk", default-features = false, features = ["service-account"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+```
+
+```rust
+use onepassword_sdk::{Error, OnePassword};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Error> {
+    let sdk = OnePassword::from_env()?;
+    let secrets = sdk.secrets()?;
+    let token = secrets.resolve("op://Production/PagerDuty/token").await?;
+    // Pass token.expose() only to the intended consumer.
+    Ok(())
+}
+```
+
+The [service account example](examples/service_account.rs) reads
+`OP_TEST_REFERENCE` without printing the value. Run
+`cargo run --locked --features service-account --example service_account`.
+For both backends, `sdk.secrets()?` provides `resolve`, `resolve_many`,
+`resolve_config` and `validate`. When both are configured, explicitly choose
+`sdk.connect()?.secrets()` or `sdk.service_account()?.secrets()`.
+
+The backend launches a trusted `op` executable for each uncached read. Pin its
+absolute path with `OnePassword::builder().op_path(path)` or use a trusted PATH.
+The SDK passes the token in the child environment and the reference as an
+argument. References may be visible in process listings. The CLI handles cloud
+authentication. Service account operations are read-only.
+
+## Connect example
+
 See the [async guide](src/guide.md) for environment variables, OAuth renewal,
 timeouts, retries, typed items, batch reads, streaming and metrics.
 
@@ -28,11 +90,10 @@ run requests concurrently. All network operations are asynchronous.
 | [Events v3](https://www.1password.dev/events-api/v3/reference) | 1 to retrieve audit events | `AdminClient` |
 | [Partnership](https://www.1password.dev/partnership-api/reference) | 4 to create, get, update the end date and delete billing accounts | `partnership::PartnershipClient` |
 
-These counts track HTTP operations. They exclude legacy Events v1/v2 and
-[official SDK capabilities](https://www.1password.dev/sdks) such as direct
-service-account vault access. Vault operations still require a Connect server.
-The tests use synthetic responses. Verify scopes and regional availability
-with a test account before deploying.
+These counts cover HTTP operations. They exclude legacy Events v1/v2 and
+the optional CLI-backed service account operations. The SDK does not implement
+native service account authentication. Verify permissions with a test account
+before deploying.
 
 ## Cloud APIs
 
@@ -108,7 +169,13 @@ let key = client.resolve_secret("op://Dev/Cloud/Production/Access key").await?;
 Each component can be a name or ID. Matching ignores ASCII case and accepts
 letters, digits, spaces, hyphens, underscores and periods. Use IDs for other
 characters. Include the section to distinguish repeated field labels.
-Ambiguous matches fail. File attachments and query attributes are unsupported.
+Ambiguous matches fail. Connect field references support `?attribute=value`,
+`id`, `purpose` and `type`, with `attr` as an alias. With `files` enabled,
+use `?attr=size` for an attachment size or
+`client.resolve_attachment("op://Dev/Deploy/key.bin").await?` for a binary
+stream. Connect attachment references use three path components.
+The service account backend passes text references to
+[op read](https://www.1password.dev/cli/reference/commands/read).
 
 Resolution lists accessible vaults, lists the selected vault's item summaries,
 then fetches one full item. For a single request, use `read_secret` with IDs.
@@ -134,8 +201,12 @@ let downstream = reqwest::Client::new()
 
 The [consumer example](examples/use_token.rs) builds a request without sending
 the token anywhere. Set `OP_VAULT_ID`, `OP_ITEM_ID` and `OP_FIELD_ID`, then run `cargo run --locked --example use_token`.
-The returned `Secret` redacts debug output. Its plaintext is ordinary Rust
-string storage and is not automatically wiped.
+The returned `Secret` redacts debug output and zeroizes its buffer on drop.
+The SDK also wipes stored bearer credentials, OAuth secrets, field values,
+inline file content and activation tokens on drop. This cannot erase copies
+in caller-owned strings, environment variables, HTTP buffers, metadata,
+serialized JSON, CLI processes or downloaded data. Calling `into_inner()`
+transfers cleanup responsibility to the caller.
 
 | Task | Call |
 | --- | --- |
@@ -195,7 +266,9 @@ cargo run --locked --example list_vaults
 | `users` | User administration, includes OAuth |
 | `events` | Audit events v3, includes OAuth |
 | `partnership` | Partner billing accounts |
-| `full` | Enables all API features |
+| `injection` | Apply resolved configuration to a Tokio child command |
+| `service-account` | Optional read-only access through the official CLI, includes items |
+| `full` | Enables HTTP API features and injection |
 | `observability` | Optional process-wide counters and tracing, enabled separately |
 | `cli` | Builds the vault listing command |
 
@@ -233,14 +306,23 @@ using `Client::from_env()`. The multi-service builder is optional.
 
 ## Live verification
 
-The four read-only tests in [tests/live.rs](tests/live.rs) are ignored by
+The eight read-only tests in [tests/live.rs](tests/live.rs) are ignored by
 default. Select one with dedicated test credentials from the
 [environment table](src/guide.md). Users and Events tests require OAuth
 application credentials. Billing also needs `OP_CUSTOMER_ACCOUNT_UID` for an
-existing test account. The tests print no records or tokens.
+existing test account. The OAuth test issues and introspects a short-lived
+token. The field comparison requires `OP_TEST_REFERENCE`, `OP_VAULT_ID`,
+`OP_ITEM_ID` and `OP_FIELD_ID` for the same nonempty value. Set
+`OP_TEST_ATTACHMENT` to a nonempty attachment reference. The service account
+test uses the official CLI, `OP_SERVICE_ACCOUNT_TOKEN` and `OP_TEST_REFERENCE`.
+The tests print no records or tokens.
 
 ```sh
 cargo test --locked --all-features --test live -- --ignored --exact connect_vaults
+cargo test --locked --all-features --test live -- --ignored --exact connect_field
+cargo test --locked --all-features --test live -- --ignored --exact connect_attachment
+cargo test --locked --all-features --test live -- --ignored --exact oauth_token
+cargo test --locked --all-features --test live -- --ignored --exact service_account
 cargo test --locked --all-features --test live -- --ignored --exact users
 cargo test --locked --all-features --test live -- --ignored --exact events
 cargo test --locked --all-features --test live -- --ignored --exact billing
