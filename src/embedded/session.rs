@@ -76,7 +76,46 @@ impl Session {
     }
 }
 
+#[derive(Serialize)]
+struct Envelope<P> {
+    invocation: Invocation<P>,
+}
+#[derive(Serialize)]
+struct Invocation<P> {
+    #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
+    client_id: Option<u64>,
+    parameters: Parameters<P>,
+}
+#[derive(Serialize)]
+struct Parameters<P> {
+    name: &'static str,
+    parameters: P,
+}
+pub(super) fn request(
+    id: Option<u64>,
+    name: &'static str,
+    parameters: impl Serialize,
+) -> Result<Bytes, Error> {
+    encode(&Envelope {
+        invocation: Invocation {
+            client_id: id,
+            parameters: Parameters { name, parameters },
+        },
+    })
+}
+
 impl Account {
+    pub(super) async fn invoke(
+        &self,
+        name: &'static str,
+        params: impl Serialize + Send + 'static,
+    ) -> Result<Bytes, Error> {
+        self.run(move |session| {
+            let input = request(Some(session.id), name, params)?;
+            session.runtime.call("invoke", input)
+        })
+        .await
+    }
     pub(crate) fn new(token: Zeroizing<String>, timeout: Duration) -> Result<Self, Error> {
         if !token.starts_with("ops_")
             || token.len() <= 4

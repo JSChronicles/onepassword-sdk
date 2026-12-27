@@ -9,6 +9,9 @@ use std::{
 pub enum Secrets<'a> {
     /// Resolve through a Connect server.
     Connect(&'a Client),
+    #[cfg(feature = "embedded")]
+    /// Resolve through an in-process service account.
+    Embedded(&'a crate::embedded::Account),
     #[cfg(feature = "service-account")]
     /// Resolve through the official CLI.
     ServiceAccount(&'a crate::ServiceAccount),
@@ -28,6 +31,13 @@ impl OnePassword {
             }
             return Ok(service.secrets());
         }
+        #[cfg(feature = "embedded")]
+        if let Ok(account) = self.account() {
+            if self.connect().is_ok() {
+                return Err(Error::AmbiguousBackend);
+            }
+            return Ok(account.secrets());
+        }
         Ok(self.connect()?.secrets())
     }
 }
@@ -45,6 +55,8 @@ impl Secrets<'_> {
         match self {
             #[cfg(feature = "service-account")]
             Self::ServiceAccount(client) => client.resolve(reference).await,
+            #[cfg(feature = "embedded")]
+            Self::Embedded(client) => client.resolve(reference).await,
             Self::Connect(client) => client.resolve_secret(reference).await,
         }
     }
@@ -58,6 +70,8 @@ impl Secrets<'_> {
         match self {
             #[cfg(feature = "service-account")]
             Self::ServiceAccount(client) => client.resolve_many(references).await,
+            #[cfg(feature = "embedded")]
+            Self::Embedded(client) => client.resolve_many(references).await,
             Self::Connect(client) => client.resolve_many(references).await,
         }
     }
