@@ -54,3 +54,7 @@ mod tests {
         }
     }
 }
+mod resources;
+mod vaults;
+pub use resources::Response;
+pub use vaults::Vaults;
