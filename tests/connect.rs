@@ -458,6 +458,9 @@ async fn references_match_by_name_id_and_section_without_guessing() {
     for (reference, expected) in [
         ("op://dev/Deploy/Prod/API key", Some("production")),
         ("OP://v/i/s2/f2", Some("test")),
+        ("op://v/i/f2?attribute=id", Some("f2")),
+        ("op://v/i/f2?attr=type", Some("CONCEALED")),
+        ("op://v/i/f2?attr=value", Some("test")),
         ("op://DEV/deploy/f2", Some("test")),
         ("op://dev/deploy/api key", None),
     ] {
@@ -759,5 +762,45 @@ async fn generated_password_sends_recipe_without_plaintext() {
     assert_eq!(
         pwd["recipe"],
         serde_json::json!({"length":24,"characterSets":["LETTERS","DIGITS","SYMBOLS"],"excludeCharacters":"O0"})
+    );
+}
+#[cfg(all(feature = "items", feature = "files"))]
+#[tokio::test]
+async fn attachment_references_use_verified_resource_ids() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        for _ in 0..2 {
+            respond(&listener, "200 OK", br#"[{"id":"v","name":"Dev"}]"#);
+            respond(
+                &listener,
+                "200 OK",
+                br#"[{"id":"i","title":"Login","category":"LOGIN"}]"#,
+            );
+            respond(&listener,"200 OK",br#"{"id":"i","title":"Login","category":"LOGIN","files":[{"id":"f","name":"key.bin","size":2,"content_path":"https://invalid.example"}]}"#);
+        }
+        respond(&listener, "200 OK", b"\0\xff")
+    });
+    let client = Client::new(&host, "token").unwrap();
+    assert_eq!(
+        client
+            .resolve_secret("op://Dev/Login/key.bin?attr=size")
+            .await
+            .unwrap()
+            .expose(),
+        "2"
+    );
+    let mut out = Vec::new();
+    client
+        .resolve_attachment("op://v/i/key.bin?attribute=content")
+        .await
+        .unwrap()
+        .copy_to(&mut out)
+        .await
+        .unwrap();
+    assert_eq!(out, b"\0\xff");
+    assert_eq!(
+        handle.join().unwrap().line,
+        "GET /v1/vaults/v/items/i/files/f/content HTTP/1.1"
     );
 }

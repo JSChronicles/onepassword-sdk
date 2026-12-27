@@ -2,6 +2,17 @@ use crate::{Client, Error, Item, Secret, Vault, unique};
 use serde_json::Value;
 use std::collections::HashMap;
 
+fn attribute(input: &str) -> Result<(&str, Option<&str>), Error> {
+    let Some((path, query)) = input.split_once('?') else {
+        return Ok((input, None));
+    };
+    let attr = query
+        .strip_prefix("attribute=")
+        .or_else(|| query.strip_prefix("attr="))
+        .ok_or(Error::InvalidReference)?;
+    Ok((path, Some(attr)))
+}
+
 struct Reference<'a> {
     vault: &'a str,
     item: &'a str,
@@ -52,7 +63,8 @@ impl Client {
     /// Matches ignore ASCII case. Multiple matches return [Error::Ambiguous].
     /// This lists vaults and item summaries, then fetches one full item.
     /// Prefer [Client::read_secret] for a single request with known IDs.
-    /// File attachments and query attributes are unsupported.
+    /// Supports attribute or attr with value, type, id or purpose.
+    /// Use resolve_attachment for binary files.
     ///
     /// ```no_run
     /// # async fn example(client: &onepassword_sdk::Client) -> Result<(), onepassword_sdk::Error> {
@@ -61,6 +73,20 @@ impl Client {
     /// ```
     pub async fn resolve_secret(&self, reference: &str) -> Result<Secret, Error> {
         Batch::default().resolve(self, reference).await
+    }
+
+    #[cfg(feature = "files")]
+    /// Stream a file by name or ID using op://vault/item/file, optionally with ?attr=content.
+    pub async fn resolve_attachment(&self, reference: &str) -> Result<crate::Download, Error> {
+        let (path, attr) = attribute(reference)?;
+        let key = Reference::parse(path)?;
+        if key.section.is_some() || !matches!(attr, None | Some("content")) {
+            return Err(Error::InvalidReference);
+        }
+        let mut batch = Batch::default();
+        let (vault, item) = batch.lookup(self, &key).await?;
+        let file = attachment(item, key.field)?;
+        self.stream_file(&vault.id, &item.id, &file.id).await
     }
 
     /// Resolve references sequentially with one result per input, in order.
@@ -87,12 +113,15 @@ struct Batch {
 }
 
 impl Batch {
-    async fn resolve(&mut self, client: &Client, reference: &str) -> Result<Secret, Error> {
-        let key = Reference::parse(reference)?;
-        let vaults = match &self.vaults {
-            Some(vaults) => vaults,
-            None => self.vaults.insert(client.vaults().list().await?),
-        };
+    async fn lookup(
+        &mut self,
+        client: &Client,
+        key: &Reference<'_>,
+    ) -> Result<(&Vault, &Item), Error> {
+        if self.vaults.is_none() {
+            self.vaults = Some(client.vaults().list().await?);
+        }
+        let vaults = self.vaults.as_deref().unwrap_or_default();
         let vault = unique(
             vaults
                 .iter()
@@ -117,6 +146,23 @@ impl Batch {
         if item.title != summary.title {
             return Err(Error::LookupMismatch);
         }
+        Ok((vault, item))
+    }
+
+    async fn resolve(&mut self, client: &Client, reference: &str) -> Result<Secret, Error> {
+        let (path, attr) = attribute(reference)?;
+        let key = Reference::parse(path)?;
+        let attr = attr.unwrap_or("value");
+        match attr {
+            "value" | "id" | "purpose" | "type" => {}
+            #[cfg(feature = "files")]
+            "size" if key.section.is_none() => {
+                let (_, item) = self.lookup(client, &key).await?;
+                return Ok(Secret(attachment(item, key.field)?.size.to_string()));
+            }
+            _ => return Err(Error::InvalidReference),
+        }
+        let (_, item) = self.lookup(client, &key).await?;
         let section_id = key
             .section
             .map(|name| {
@@ -147,6 +193,36 @@ impl Batch {
                 field.metadata.get("label").and_then(Value::as_str),
             )
         }))?;
-        field.value.clone().map(Secret).ok_or(Error::MissingValue)
+        let value = match attr {
+            "id" => Some(field.id.clone()),
+            "purpose" => field
+                .metadata
+                .get("purpose")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            "type" => serde_json::to_value(&field.kind)
+                .map_err(|_| Error::Decode)?
+                .as_str()
+                .map(str::to_owned),
+            _ => field.value.clone(),
+        };
+        value.map(Secret).ok_or(Error::MissingValue)
     }
+}
+
+#[cfg(feature = "files")]
+fn attachment(item: &Item, key: &str) -> Result<crate::File, Error> {
+    let files = item
+        .metadata
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or(Error::NotFound)?;
+    let file = unique(files.iter().filter(|file| {
+        matches_name(
+            key,
+            file["id"].as_str().unwrap_or_default(),
+            file["name"].as_str(),
+        )
+    }))?;
+    serde_json::from_value(file.clone()).map_err(|_| Error::Decode)
 }
