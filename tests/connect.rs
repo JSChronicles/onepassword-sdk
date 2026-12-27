@@ -804,3 +804,15 @@ async fn attachment_references_use_verified_resource_ids() {
         "GET /v1/vaults/v/items/i/files/f/content HTTP/1.1"
     );
 }
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn secret_supports_explicit_and_drop_zeroization() {
+    use zeroize::Zeroize;
+    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    wipes_on_drop::<onepassword_sdk::Secret>();
+    let (client,req)=server("200 OK",br#"{"id":"i","category":"LOGIN","title":"t","fields":[{"id":"a","type":"STRING","value":"secret"}]}"#);
+    let mut secret = client.read_secret("v", "i", "a").await.unwrap();
+    secret.zeroize();
+    assert!(secret.expose().is_empty());
+    req.join().unwrap();
+}

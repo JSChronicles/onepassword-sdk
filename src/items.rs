@@ -97,7 +97,7 @@ impl Client {
     }
 }
 
-/// Owned field value with redacted Debug output. The plaintext remains in memory.
+/// Owned field value with redacted Debug output. The owned buffer is zeroized on drop.
 pub struct Secret(pub(crate) String);
 
 impl Secret {
@@ -107,15 +107,16 @@ impl Secret {
     }
 
     /// Transfer ownership of the plaintext without copying it.
-    pub fn into_inner(self) -> String {
-        self.0
+    /// The caller then owns cleanup of the returned string.
+    pub fn into_inner(mut self) -> String {
+        std::mem::take(&mut self.0)
     }
 }
 
 impl Item {
     pub(crate) fn into_secret(self, matches: impl Fn(&Field) -> bool) -> Result<Secret, Error> {
-        let field = super::unique(self.fields.into_iter().filter(matches))?;
-        field.value.map(Secret).ok_or(Error::MissingValue)
+        let mut field = super::unique(self.fields.into_iter().filter(matches))?;
+        field.value.take().map(Secret).ok_or(Error::MissingValue)
     }
 
     /// Find one field by ID. This operates locally on a full item.
@@ -222,5 +223,22 @@ impl Items<'_> {
     /// Delete an item by ID from this vault.
     pub async fn delete(&self, id: &str) -> Result<(), Error> {
         self.client.delete_item(self.vault, id).await
+    }
+}
+impl Drop for Field {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.value);
+    }
+}
+
+impl zeroize::Zeroize for Secret {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+impl zeroize::ZeroizeOnDrop for Secret {}
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(self);
     }
 }

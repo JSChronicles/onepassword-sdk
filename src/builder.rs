@@ -1,5 +1,6 @@
 use crate::{Client, ClientConfig, Error};
 use std::{env, fmt, time::Duration};
+use zeroize::Zeroizing;
 
 /// Configured API clients. Credentials stay bound to their respective hosts.
 #[derive(Clone)]
@@ -13,19 +14,19 @@ pub struct OnePassword {
 
 #[cfg(any(feature = "users", feature = "events"))]
 enum Credentials {
-    Token(String),
-    Application(String, String),
+    Token(Zeroizing<String>),
+    Application(String, Zeroizing<String>),
 }
 
 /// Configure only the APIs your application uses.
 #[derive(Default)]
 pub struct Builder {
     config: ClientConfig,
-    connect: Option<(String, String)>,
+    connect: Option<(String, Zeroizing<String>)>,
     #[cfg(any(feature = "users", feature = "events"))]
     admin: Option<(String, String, Credentials)>,
     #[cfg(feature = "partnership")]
-    billing: Option<(String, String)>,
+    billing: Option<(String, Zeroizing<String>)>,
 }
 redacted_debug!(Builder, OnePassword);
 
@@ -56,8 +57,10 @@ impl OnePassword {
     }
 }
 
-fn read(key: &'static str) -> Result<String, Error> {
-    env::var(key).map_err(|_| Error::Environment(key))
+fn read(key: &'static str) -> Result<Zeroizing<String>, Error> {
+    env::var(key)
+        .map(Zeroizing::new)
+        .map_err(|_| Error::Environment(key))
 }
 
 impl Builder {
@@ -102,7 +105,7 @@ impl Builder {
     }
     /// Set the Connect root and token.
     pub fn connect(mut self, host: &str, token: &str) -> Self {
-        self.connect = Some((host.into(), token.into()));
+        self.connect = Some((host.into(), Zeroizing::new(token.to_owned())));
         self
     }
     #[cfg(any(feature = "users", feature = "events"))]
@@ -111,7 +114,7 @@ impl Builder {
         self.admin = Some((
             host.into(),
             account.into(),
-            Credentials::Application(id.into(), secret.into()),
+            Credentials::Application(id.into(), Zeroizing::new(secret.to_owned())),
         ));
         self
     }
@@ -121,14 +124,14 @@ impl Builder {
         self.admin = Some((
             host.into(),
             account.into(),
-            Credentials::Token(token.into()),
+            Credentials::Token(Zeroizing::new(token.to_owned())),
         ));
         self
     }
     #[cfg(feature = "partnership")]
     /// Set the partner billing root and token.
     pub fn billing(mut self, host: &str, token: &str) -> Self {
-        self.billing = Some((host.into(), token.into()));
+        self.billing = Some((host.into(), Zeroizing::new(token.to_owned())));
         self
     }
     /// Validate settings and create connection pools without sending requests.

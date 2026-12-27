@@ -1,5 +1,5 @@
 use crate::{Client, Error};
-use reqwest::{Response, Url, header::HeaderValue};
+use reqwest::{Response, Url};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 /// Reusable connection settings. Credentials are supplied at construction time.
@@ -23,7 +23,11 @@ impl Default for ClientConfig {
 impl ClientConfig {
     /// Read OP_CONNECT_HOST and OP_CONNECT_TOKEN once and build a client.
     pub fn from_env(&self) -> Result<Client, Error> {
-        let read = |key: &'static str| std::env::var(key).map_err(|_| Error::Environment(key));
+        let read = |key: &'static str| {
+            std::env::var(key)
+                .map(zeroize::Zeroizing::new)
+                .map_err(|_| Error::Environment(key))
+        };
         self.bearer(&read("OP_CONNECT_HOST")?, &read("OP_CONNECT_TOKEN")?)
     }
 
@@ -33,14 +37,12 @@ impl ClientConfig {
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(Error::InvalidToken);
         }
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::InvalidToken)?;
-        authorization.set_sensitive(true);
+        let token = std::sync::Arc::new(zeroize::Zeroizing::new(token.to_owned()));
         let http = self.http()?;
         Ok(Client {
             http,
             base,
-            authorization,
+            token,
             retries: self.max_retries,
         })
     }
