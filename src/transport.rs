@@ -127,7 +127,9 @@ pub(crate) async fn send(request: impl Into<RequestBuilder>) -> Result<Response,
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
                     .map(Duration::from_secs);
+                let diagnostics = diagnostics(response).await;
                 let error = Error::Http {
+                    diagnostics,
                     status,
                     retry_after,
                 };
@@ -159,4 +161,42 @@ pub(crate) async fn json<T: DeserializeOwned>(
     request: impl Into<RequestBuilder>,
 ) -> Result<T, Error> {
     Ok(send(request).await?.json().await?)
+}
+
+async fn diagnostics(mut response: reqwest::Response) -> crate::Diagnostics {
+    let request_id = ["x-request-id", "request-id"]
+        .into_iter()
+        .find_map(|h| response.headers().get(h)?.to_str().ok())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+        .map(str::to_owned);
+    let mut diagnostics = crate::Diagnostics {
+        request_id,
+        code: None,
+    };
+    const LIMIT: usize = 8192;
+    if response.content_length().is_some_and(|n| n > LIMIT as u64) {
+        return diagnostics;
+    }
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= LIMIT - bytes.len() => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            _ => return diagnostics,
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Body {
+        #[serde(alias = "error")]
+        code: crate::ApiCode,
+    }
+    diagnostics.code = serde_json::from_slice::<Body>(&bytes).ok().map(|b| b.code);
+    diagnostics
 }
