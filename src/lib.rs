@@ -94,6 +94,10 @@ macro_rules! redacted_debug {
 }
 redacted_debug!(Client, Vault);
 mod builder;
+#[cfg(feature = "service-account")]
+mod service_account;
+#[cfg(feature = "service-account")]
+pub use service_account::ServiceAccount;
 #[cfg(feature = "items")]
 mod secrets;
 #[cfg(feature = "items")]
