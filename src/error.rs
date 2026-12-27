@@ -73,6 +73,8 @@ pub enum Error {
     InvalidHost,
     /// The token is empty or contains invalid characters.
     InvalidToken,
+    /// A configuration name is invalid or duplicated, or the value contains NUL.
+    InvalidConfig,
     /// A resource ID is empty or contains unsupported characters.
     InvalidId,
     /// The HTTP client could not send the request or read the response.
@@ -107,6 +109,7 @@ impl fmt::Display for Error {
             Self::LookupMismatch => "API response does not match the requested resource",
             Self::InvalidHost => "expected an HTTPS 1Password URL or loopback HTTP URL",
             Self::InvalidToken => "invalid 1Password token",
+            Self::InvalidConfig => "invalid secret configuration",
             Self::InvalidId => "invalid 1Password resource ID",
             Self::Transport => "1Password transport failure",
             Self::Http { status, .. } => return write!(f, "1Password returned HTTP {status}"),

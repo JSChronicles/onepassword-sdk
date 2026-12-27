@@ -839,3 +839,48 @@ async fn diagnostics_discard_server_text_and_limit_response_size() {
         req.join().unwrap();
     }
 }
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn named_config_is_atomic_and_redacted() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        respond(&listener, "200 OK", br#"[{"id":"v","name":"Dev"}]"#);
+        respond(
+            &listener,
+            "200 OK",
+            br#"[{"id":"i","title":"Login","category":"LOGIN"}]"#,
+        );
+        respond(&listener,"200 OK",br#"{"id":"i","title":"Login","category":"LOGIN","fields":[{"id":"a","type":"STRING","value":"private"}]}"#);
+    });
+    let sdk = onepassword_sdk::OnePassword::builder()
+        .connect(&host, "token")
+        .build()
+        .unwrap();
+    let resolver = sdk.secrets().unwrap();
+    for key in ["", "1KEY", "a=b", "key"] {
+        assert!(matches!(
+            resolver
+                .resolve_config([("KEY", "invalid"), (key, "invalid")])
+                .await,
+            Err(Error::InvalidConfig)
+        ));
+    }
+    let config = resolver
+        .resolve_config([("APP_KEY", "op://v/i/a")])
+        .await
+        .unwrap();
+    assert_eq!(config.get("APP_KEY").unwrap().expose(), "private");
+    assert!(config.get("OTHER").is_err());
+    assert!(!format!("{config:?}").contains("private"));
+    #[cfg(feature = "injection")]
+    {
+        let mut command = tokio::process::Command::new("test-only");
+        command.env_clear();
+        config.apply_to(&mut command);
+        let (key, value) = command.as_std().get_envs().next().unwrap();
+        assert_eq!(key, "APP_KEY");
+        assert_eq!(value.unwrap(), "private");
+    }
+    handle.join().unwrap();
+}

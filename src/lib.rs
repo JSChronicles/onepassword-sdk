@@ -95,6 +95,10 @@ macro_rules! redacted_debug {
 redacted_debug!(Client, Vault);
 mod builder;
 #[cfg(feature = "items")]
+mod secrets;
+#[cfg(feature = "items")]
+pub use secrets::{SecretConfig, Secrets};
+#[cfg(feature = "items")]
 mod models;
 pub use builder::{Builder, OnePassword};
 #[cfg(feature = "events")]
