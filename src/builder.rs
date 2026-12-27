@@ -8,6 +8,8 @@ pub struct OnePassword {
     connect: Option<Client>,
     #[cfg(feature = "service-account")]
     service: Option<crate::ServiceAccount>,
+    #[cfg(feature = "embedded")]
+    embedded: Option<crate::embedded::Account>,
     #[cfg(any(feature = "users", feature = "events"))]
     admin: Option<crate::AdminClient>,
     #[cfg(feature = "partnership")]
@@ -24,7 +26,7 @@ enum Credentials {
 #[derive(Default)]
 pub struct Builder {
     config: ClientConfig,
-    #[cfg(feature = "service-account")]
+    #[cfg(any(feature = "embedded", feature = "service-account"))]
     service: Option<Zeroizing<String>>,
     #[cfg(feature = "service-account")]
     op_path: Option<std::path::PathBuf>,
@@ -51,6 +53,13 @@ impl OnePassword {
         self.service
             .as_ref()
             .ok_or(Error::Unconfigured("Service Account"))
+    }
+    #[cfg(feature = "embedded")]
+    /// Access the in-process service account.
+    pub fn account(&self) -> Result<&crate::embedded::Account, Error> {
+        self.embedded
+            .as_ref()
+            .ok_or(Error::Unconfigured("embedded service account"))
     }
     /// Connect vault and secret operations.
     pub fn connect(&self) -> Result<&Client, Error> {
@@ -79,7 +88,7 @@ fn read(key: &'static str) -> Result<Zeroizing<String>, Error> {
 impl Builder {
     /// Load configured groups. Missing members of a selected group are errors.
     pub fn from_env(mut self) -> Result<Self, Error> {
-        #[cfg(feature = "service-account")]
+        #[cfg(any(feature = "embedded", feature = "service-account"))]
         if env::var_os("OP_SERVICE_ACCOUNT_TOKEN").is_some() {
             self.service = Some(read("OP_SERVICE_ACCOUNT_TOKEN")?);
         }
@@ -110,8 +119,8 @@ impl Builder {
         }
         Ok(self)
     }
-    #[cfg(feature = "service-account")]
-    /// Use the official op CLI with this service account token.
+    #[cfg(any(feature = "embedded", feature = "service-account"))]
+    /// Use embedded authentication when enabled unless op_path selects the CLI.
     pub fn service_account(mut self, token: &str) -> Self {
         self.service = Some(Zeroizing::new(token.to_owned()));
         self
@@ -197,9 +206,29 @@ impl Builder {
             })
             .transpose()?;
         let configured = connect.is_some();
+        #[cfg(feature = "embedded")]
+        let (embedded, remaining) = {
+            #[cfg(feature = "service-account")]
+            let use_cli = self.op_path.is_some();
+            #[cfg(not(feature = "service-account"))]
+            let use_cli = false;
+            if use_cli {
+                (None, self.service)
+            } else {
+                (
+                    self.service
+                        .map(|token| crate::embedded::Account::new(token, self.config.timeout))
+                        .transpose()?,
+                    None,
+                )
+            }
+        };
+        #[cfg(feature = "embedded")]
+        let configured = configured || embedded.is_some() || remaining.is_some();
+        #[cfg(all(feature = "service-account", not(feature = "embedded")))]
+        let remaining = self.service;
         #[cfg(feature = "service-account")]
-        let service = self
-            .service
+        let service = remaining
             .map(|token| {
                 crate::ServiceAccount::configured(token, self.op_path, self.config.timeout)
             })
@@ -215,6 +244,8 @@ impl Builder {
         }
         Ok(OnePassword {
             connect,
+            #[cfg(feature = "embedded")]
+            embedded,
             #[cfg(feature = "service-account")]
             service,
             #[cfg(any(feature = "users", feature = "events"))]
