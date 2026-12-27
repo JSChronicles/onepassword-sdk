@@ -45,6 +45,45 @@ pub struct ItemFilter<'a> {
     pub category: Option<Category>,
 }
 
+/// Character groups supported by the Connect password generator.
+#[derive(Clone, Copy, Serialize, Debug)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CharacterSet {
+    /// Alphabetic characters.
+    Letters,
+    /// Numeric characters.
+    Digits,
+    /// Special characters.
+    Symbols,
+}
+
+/// Server-side password generation. Omitted settings use Connect defaults.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordRecipe {
+    /// Desired password length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<std::num::NonZeroU16>,
+    /// Allowed groups. Leave empty for the server default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub character_sets: Vec<CharacterSet>,
+    /// Characters to omit.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub exclude_characters: String,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Input<'a> {
+    Literal {
+        value: &'a str,
+    },
+    Generated {
+        generate: bool,
+        recipe: PasswordRecipe,
+    },
+}
+
 /// Draft scoped to a vault when submitted through Items::create.
 #[derive(Serialize)]
 pub struct NewItem<'a> {
@@ -60,14 +99,21 @@ struct NewField<'a> {
     label: &'a str,
     #[serde(rename = "type")]
     kind: FieldKind,
-    value: &'a str,
+    #[serde(flatten)]
+    input: Input<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     purpose: Option<&'static str>,
 }
 
-redacted_debug!(Category, FieldKind, ItemFilter<'_>, NewItem<'_>);
+redacted_debug!(
+    PasswordRecipe,
+    Category,
+    FieldKind,
+    ItemFilter<'_>,
+    NewItem<'_>
+);
 
 impl<'a> NewItem<'a> {
     /// Start a new item.
@@ -81,19 +127,35 @@ impl<'a> NewItem<'a> {
     }
     /// Prepopulate a login with standard username and password fields.
     pub fn login(title: &'a str, username: &'a str, password: &'a str) -> Self {
+        Self::login_with(title, username, Input::Literal { value: password })
+    }
+
+    /// Ask Connect to generate and save the password while creating a login.
+    pub fn generated_login(title: &'a str, username: &'a str, recipe: PasswordRecipe) -> Self {
+        Self::login_with(
+            title,
+            username,
+            Input::Generated {
+                generate: true,
+                recipe,
+            },
+        )
+    }
+
+    fn login_with(title: &'a str, username: &'a str, input: Input<'a>) -> Self {
         let mut draft = Self::new(title, Category::Login);
         draft.fields = vec![
             NewField {
                 label: "username",
                 kind: FieldKind::String,
-                value: username,
+                input: Input::Literal { value: username },
                 id: Some("username"),
                 purpose: Some("USERNAME"),
             },
             NewField {
                 label: "password",
                 kind: FieldKind::Concealed,
-                value: password,
+                input,
                 id: Some("password"),
                 purpose: Some("PASSWORD"),
             },
@@ -105,7 +167,7 @@ impl<'a> NewItem<'a> {
         self.fields.push(NewField {
             label,
             kind,
-            value,
+            input: Input::Literal { value },
             id: None,
             purpose: None,
         });
