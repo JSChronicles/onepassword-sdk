@@ -730,3 +730,34 @@ async fn credentials_stay_on_their_configured_hosts() {
         assert!(headers.contains(&format!("authorization: Bearer {token}")));
     }
 }
+#[cfg(feature = "items")]
+#[tokio::test]
+async fn generated_password_sends_recipe_without_plaintext() {
+    use onepassword_sdk::{CharacterSet, NewItem, PasswordRecipe};
+    let (client, req) = server(
+        "201 Created",
+        br#"{"id":"i","title":"t","category":"LOGIN"}"#,
+    );
+    let draft = NewItem::generated_login(
+        "t",
+        "user",
+        PasswordRecipe {
+            length: std::num::NonZeroU16::new(24),
+            character_sets: vec![
+                CharacterSet::Letters,
+                CharacterSet::Digits,
+                CharacterSet::Symbols,
+            ],
+            exclude_characters: "O0".into(),
+        },
+    );
+    client.items("v").create(&draft).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&req.join().unwrap().body).unwrap();
+    let pwd = &body["fields"][1];
+    assert!(pwd.get("value").is_none());
+    assert_eq!(pwd["generate"], true);
+    assert_eq!(
+        pwd["recipe"],
+        serde_json::json!({"length":24,"characterSets":["LETTERS","DIGITS","SYMBOLS"],"excludeCharacters":"O0"})
+    );
+}

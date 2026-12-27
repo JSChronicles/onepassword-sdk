@@ -32,7 +32,7 @@ use serde_json::{Map, Value};
 mod items;
 
 #[cfg(feature = "items")]
-pub use models::{Category, FieldKind, ItemFilter, NewItem};
+pub use models::{Category, CharacterSet, FieldKind, ItemFilter, NewItem, PasswordRecipe};
 #[cfg(feature = "items")]
 mod references;
 #[cfg(feature = "items")]
