@@ -1,9 +1,11 @@
 //! Opt-in, read-only smoke tests. Use dedicated test credentials.
 use onepassword_sdk::{Client, Error};
 
-#[cfg(any(feature = "users", feature = "events", feature = "partnership"))]
-fn required(name: &'static str) -> Result<String, Error> {
-    std::env::var(name).map_err(|_| Error::Environment(name))
+#[cfg(any(feature = "oauth", feature = "partnership", feature = "items"))]
+fn required(name: &'static str) -> Result<zeroize::Zeroizing<String>, Error> {
+    std::env::var(name)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| Error::Environment(name))
 }
 
 #[tokio::test]
@@ -71,5 +73,56 @@ async fn billing() -> Result<(), Error> {
     )?
     .get(&required("OP_CUSTOMER_ACCOUNT_UID")?)
     .await?;
+    Ok(())
+}
+#[cfg(feature = "items")]
+#[tokio::test]
+#[ignore = "requires a test Connect field reference and its IDs"]
+async fn connect_field() -> Result<(), Error> {
+    let client = Client::from_env()?;
+    let resolved = client
+        .resolve_secret(&required("OP_TEST_REFERENCE")?)
+        .await?;
+    let direct = client
+        .read_secret(
+            &required("OP_VAULT_ID")?,
+            &required("OP_ITEM_ID")?,
+            &required("OP_FIELD_ID")?,
+        )
+        .await?;
+    if direct.expose().is_empty() || direct.expose() != resolved.expose() {
+        return Err(Error::LookupMismatch);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "files", feature = "items"))]
+#[tokio::test]
+#[ignore = "requires a nonempty test attachment accessible through Connect"]
+async fn connect_attachment() -> Result<(), Error> {
+    let client = Client::from_env()?;
+    let stream = client
+        .resolve_attachment(&required("OP_TEST_ATTACHMENT")?)
+        .await?;
+    let count = stream.copy_to(&mut tokio::io::sink()).await?;
+    if count == 0 {
+        return Err(Error::MissingValue);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "oauth")]
+#[tokio::test]
+#[ignore = "requires a test OAuth application"]
+async fn oauth_token() -> Result<(), Error> {
+    let client = onepassword_sdk::oauth::OAuthClient::new(
+        &required("OP_API_HOST")?,
+        &required("OP_CLIENT_ID")?,
+        &required("OP_CLIENT_SECRET")?,
+    )?;
+    let token = client.token().await?;
+    if !client.introspect(&token.access_token).await?.active {
+        return Err(Error::InvalidToken);
+    }
     Ok(())
 }
