@@ -26,7 +26,7 @@ struct Frame {
     headers: Bytes,
 }
 impl Frame {
-    fn alloc(&mut self, len: u64) -> Result<u64, Trap> {
+    fn reserve(&mut self, len: u64) -> Result<u64, Trap> {
         let ptr = self.next + 1;
         self.next = ptr
             .checked_add(len)
@@ -35,12 +35,16 @@ impl Frame {
         if len > MAX as u64 || self.blocks.len() >= 65536 {
             return Err(trap());
         }
+        Ok(ptr)
+    }
+    fn alloc(&mut self, len: u64) -> Result<u64, Trap> {
+        let ptr = self.reserve(len)?;
         self.blocks
             .insert(ptr, Zeroizing::new(vec![0; len as usize]));
         Ok(ptr)
     }
     fn insert(&mut self, bytes: Bytes) -> Result<u64, Trap> {
-        let ptr = self.alloc(bytes.len() as u64)?;
+        let ptr = self.reserve(bytes.len() as u64)?;
         self.blocks.insert(ptr, bytes);
         Ok(ptr)
     }
@@ -94,6 +98,14 @@ fn endpoint(raw: &str) -> Result<Url, Trap> {
 
 async fn send(client: &Client, request: Request, body: &[u8]) -> Result<(i32, Bytes, Bytes), Trap> {
     let url = endpoint(&request.url)?;
+    exchange(client, url, request, body).await
+}
+async fn exchange(
+    client: &Client,
+    url: Url,
+    request: Request,
+    body: &[u8],
+) -> Result<(i32, Bytes, Bytes), Trap> {
     let method = request
         .method
         .as_deref()
@@ -274,6 +286,13 @@ fn link(linker: &mut Linker<Host>) -> Result<(), wasmi::errors::LinkerError> {
     Ok(())
 }
 
+fn client() -> Result<Client, Error> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|_| Error::Transport)
+}
 pub(super) struct Runtime {
     store: Store<Host>,
     instance: Instance,
@@ -286,11 +305,7 @@ impl Runtime {
         let host = Host {
             limits: limits(),
             frame: Frame::default(),
-            http: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()
-                .map_err(|_| Error::Transport)?,
+            http: client()?,
             offline,
             cancel: oneshot::channel().1,
         };
@@ -305,21 +320,50 @@ impl Runtime {
     pub fn cancellation(&mut self, receiver: oneshot::Receiver<()>) {
         self.store.data_mut().cancel = receiver;
     }
+    // Yield between fuel grants so dropping the future also cancels CPU work.
+    fn execute(&mut self, name: &str) -> Result<i32, Error> {
+        use wasmi::TypedResumableCall;
+        const SLICE: u64 = 1_000_000;
+        let mut remaining = FUEL - SLICE;
+        self.store.set_fuel(SLICE).map_err(|_| Error::CoreFailed)?;
+        let func = self
+            .instance
+            .get_typed_func::<(), i32>(&self.store, name)
+            .map_err(|_| Error::CoreFailed)?;
+        let mut result = func.call_resumable(&mut self.store, ());
+        loop {
+            match result {
+                Ok(TypedResumableCall::Finished(code)) => return Ok(code),
+                Ok(TypedResumableCall::OutOfFuel(call)) => {
+                    let host = self.store.data_mut();
+                    if !host.offline
+                        && host.cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty)
+                    {
+                        return Err(Error::Timeout);
+                    }
+                    let grant = SLICE.max(call.required_fuel());
+                    remaining = remaining.checked_sub(grant).ok_or(Error::CoreFailed)?;
+                    self.store.set_fuel(grant).map_err(|_| Error::CoreFailed)?;
+                    result = call.resume(&mut self.store);
+                }
+                _ => return Err(Error::CoreFailed),
+            }
+        }
+    }
     pub fn call(&mut self, name: &str, input: Bytes) -> Result<Bytes, Error> {
         if input.len() > MAX {
             return Err(Error::InvalidConfig);
         }
-        self.store.set_fuel(FUEL).map_err(|_| Error::CoreFailed)?;
         self.store.data_mut().frame.input = input;
-        let status = self
-            .instance
-            .get_typed_func::<(), i32>(&self.store, name)
-            .and_then(|func| func.call(&mut self.store, ()));
+        if name == "release_client" {
+            self.store.data_mut().offline = true;
+        }
+        let status = self.execute(name);
         let frame = std::mem::take(&mut self.store.data_mut().frame);
         if frame.invalid_token {
             return Err(Error::InvalidToken);
         }
-        if !matches!(status, Ok(0)) || frame.failed {
+        if status? != 0 || frame.failed {
             return Err(Error::CoreFailed);
         }
         Ok(frame.output)
@@ -330,5 +374,68 @@ impl Drop for Runtime {
         if let Some(memory) = self.instance.get_memory(&self.store, "memory") {
             memory.data_mut(&mut self.store).zeroize();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn production_only() {
+        for region in ["com", "ca", "eu"] {
+            assert!(endpoint(&format!("https://tenant.1password.{region}/api")).is_ok());
+        }
+        for bad in [
+            "http://tenant.1password.com",
+            "https://b5dev.com",
+            "https://127.0.0.1",
+            "https://tenant.1password.com.example.org",
+            "https://evil1password.ca",
+            "https://tenant.1password.eu:444",
+            "https://evil.org@tenant.1password.com",
+            "https://tenant.1password.ca@evil.org",
+        ] {
+            assert!(endpoint(bad).is_err());
+        }
+    }
+    #[test]
+    fn bounded_blocks() {
+        let mut frame = Frame::default();
+        let p = frame.alloc(8).unwrap();
+        let q = frame.alloc(3).unwrap();
+        assert!(frame.at(p + 1, 8).is_err());
+        assert!(frame.at(q, 4).is_err());
+        assert!(frame.at(u64::MAX, 1).is_err());
+        assert!(frame.alloc(MAX as u64 + 1).is_err());
+        assert!(frame.alloc(u64::MAX).is_err());
+        frame.blocks.remove(&p);
+        assert!(frame.block(p).is_err());
+    }
+    #[tokio::test]
+    async fn redirect_stays_local() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::task::spawn_blocking(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            assert!(stream.read(&mut buf).unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+        let req = Request {
+            url: url.clone(),
+            method: None,
+            headers: Default::default(),
+        };
+        let (status, headers, body) = exchange(&client().unwrap(), url.parse().unwrap(), req, &[])
+            .await
+            .unwrap();
+        assert_eq!(status, 302);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&headers).unwrap()["location"],
+            "http://127.0.0.1:1/"
+        );
+        assert_eq!(&body[..], b"ok");
+        server.await.unwrap();
     }
 }

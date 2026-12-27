@@ -127,3 +127,30 @@ mod tests {
         assert!(matches!(results[3], Err(Error::Decode)));
     }
 }
+
+#[tokio::test]
+async fn shared_resolver() {
+    let account = Account::fixture(|body| {
+        let params = &body["invocation"]["parameters"];
+        assert_eq!(params["name"], "SecretsResolveAll");
+        assert_eq!(
+            params["parameters"]["secret_references"],
+            serde_json::json!(["op://v/i/p"])
+        );
+        Ok(br#"{"individualResponses":{"op://v/i/p":{"content":{"secret":"synthetic-plaintext"}}}}"#.to_vec().into())
+    });
+    let config = account
+        .secrets()
+        .resolve_config([("TOKEN", "op://v/i/p")])
+        .await
+        .unwrap();
+    account.secrets().validate(["op://v/i/p"]).await.unwrap();
+    assert_eq!(config.get("TOKEN").unwrap().expose(), "synthetic-plaintext");
+    assert!(!format!("{config:?} {account:?}").contains("synthetic"));
+    #[cfg(feature = "injection")]
+    {
+        let mut command = tokio::process::Command::new("unused");
+        config.apply_to(&mut command);
+        assert_eq!(command.as_std().get_envs().count(), 1);
+    }
+}

@@ -248,6 +248,7 @@ mod tests {
         let sdk = crate::OnePassword::builder()
             .connect("https://example.org", "connect")
             .service_account("synthetic")
+            .op_path(std::env::current_exe().unwrap())
             .build()
             .unwrap();
         assert!(matches!(sdk.secrets(), Err(Error::AmbiguousBackend)));
