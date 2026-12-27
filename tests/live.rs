@@ -126,3 +126,19 @@ async fn oauth_token() -> Result<(), Error> {
     }
     Ok(())
 }
+#[cfg(feature = "service-account")]
+#[tokio::test]
+#[ignore = "requires the official op CLI and a test service account"]
+async fn service_account() -> Result<(), Error> {
+    let client = onepassword_sdk::ServiceAccount::new(&required("OP_SERVICE_ACCOUNT_TOKEN")?)?;
+    if client
+        .resolve(&required("OP_TEST_REFERENCE")?)
+        .await?
+        .expose()
+        .is_empty()
+    {
+        return Err(Error::MissingValue);
+    }
+    client.list_vaults().await?;
+    Ok(())
+}

@@ -60,3 +60,8 @@ name = "list_vaults"
 [[example]]
 name = "use_token"
 required-features = ["items"]
+
+[[test]]
+name = "service_account"
+harness = false
+required-features = ["service-account"]
