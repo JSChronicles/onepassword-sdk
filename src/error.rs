@@ -1,5 +1,54 @@
 use reqwest::StatusCode;
 use std::fmt;
+/// Recognized machine-readable error codes. Unknown server text is discarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ApiCode {
+    /// Invalid input.
+    InvalidArgument,
+    /// Invalid OAuth request.
+    InvalidRequest,
+    /// Client credentials rejected.
+    InvalidClient,
+    /// Invalid OAuth grant.
+    InvalidGrant,
+    /// Unsupported grant type.
+    UnsupportedGrantType,
+    /// Invalid scope.
+    InvalidScope,
+    /// Invalid or missing authentication.
+    Unauthenticated,
+    /// Insufficient permission.
+    PermissionDenied,
+    /// Resource was not found.
+    NotFound,
+    /// Rate limit reached.
+    ResourceExhausted,
+    /// OAuth rate limit reached.
+    SlowDown,
+    /// Service unavailable.
+    Unavailable,
+    /// Unexpected server error.
+    Internal,
+    /// Server deadline elapsed.
+    DeadlineExceeded,
+}
+
+/// Selected metadata from a failed request. Debug output omits the request ID.
+#[derive(Default)]
+pub struct Diagnostics {
+    pub(crate) request_id: Option<String>,
+    pub(crate) code: Option<ApiCode>,
+}
+impl fmt::Debug for Diagnostics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Diagnostics")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Failures omit request URLs, tokens and response bodies.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -32,6 +81,8 @@ pub enum Error {
     Http {
         /// Response status.
         status: StatusCode,
+        /// Sanitized diagnostic fields.
+        diagnostics: Diagnostics,
         /// Server-provided delay in seconds, if available.
         retry_after: Option<std::time::Duration>,
     },
@@ -69,6 +120,20 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// Server request identifier, if supplied in a recognized header.
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Http { diagnostics, .. } => diagnostics.request_id.as_deref(),
+            _ => None,
+        }
+    }
+    /// Recognized API error code. Use status as the primary signal.
+    pub fn api_code(&self) -> Option<ApiCode> {
+        match self {
+            Self::Http { diagnostics, .. } => diagnostics.code,
+            _ => None,
+        }
+    }
     /// Delay indicated by the Retry-After header.
     pub fn retry_after(&self) -> Option<std::time::Duration> {
         match self {

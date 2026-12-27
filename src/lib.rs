@@ -47,7 +47,7 @@ mod error;
 #[cfg(feature = "observability")]
 pub mod observability;
 mod transport;
-pub use error::Error;
+pub use error::{ApiCode, Diagnostics, Error};
 pub use transport::ClientConfig;
 use transport::RequestBuilder;
 use transport::json;

@@ -816,3 +816,26 @@ async fn secret_supports_explicit_and_drop_zeroization() {
     assert!(secret.expose().is_empty());
     req.join().unwrap();
 }
+#[tokio::test]
+async fn diagnostics_discard_server_text_and_limit_response_size() {
+    let (client, req) = server(
+        "403 Forbidden\r\nX-Request-ID: trace_123",
+        br#"{"code":"permission_denied","message":"private"}"#,
+    );
+    let err = client.list_vaults(None).await.unwrap_err();
+    assert_eq!(err.request_id(), Some("trace_123"));
+    assert_eq!(
+        err.api_code(),
+        Some(onepassword_sdk::ApiCode::PermissionDenied)
+    );
+    assert!(!format!("{err:?} {err}").contains("private"));
+    assert!(!format!("{err:?} {err}").contains("trace_123"));
+    req.join().unwrap();
+    for body in [br#"{"error":"private"}"#.as_slice(), &[b'x'; 9000]] {
+        let (client, req) = server("400 Bad Request\r\nRequest-ID: unsafe value", body);
+        let error = client.list_vaults(None).await.unwrap_err();
+        assert!(error.api_code().is_none() && error.request_id().is_none());
+        assert_eq!(error.status().unwrap().as_u16(), 400);
+        req.join().unwrap();
+    }
+}
