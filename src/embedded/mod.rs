@@ -1,6 +1,8 @@
 //! Service account operations using a build-time verified 1Password core.
 mod host;
+mod session;
 use crate::Error;
+pub use session::Account;
 use std::sync::OnceLock;
 use wasmi::{Config, Engine, Module, StoreLimits, StoreLimitsBuilder};
 
@@ -36,7 +38,8 @@ fn limits() -> StoreLimits {
 pub async fn preflight() -> Result<(), Error> {
     tokio::task::spawn_blocking(|| {
         let mut runtime=host::Runtime::new(true)?;
-        runtime.call("invoke",zeroize::Zeroizing::new(br#"{"invocation":{"parameters":{"name":"ValidateSecretReference","parameters":{"secret_reference":"op://Vault/Item/password"}}}}"#.to_vec()))?;        Ok(())
+        runtime.call("invoke",zeroize::Zeroizing::new(br#"{"invocation":{"parameters":{"name":"ValidateSecretReference","parameters":{"secret_reference":"op://Vault/Item/password"}}}}"#.to_vec()))?;
+        Ok(())
     })
     .await
     .map_err(|_| Error::CoreFailed)?

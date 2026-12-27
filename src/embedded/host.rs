@@ -21,6 +21,7 @@ struct Frame {
     blocks: BTreeMap<u64, Bytes>,
     next: u64,
     failed: bool,
+    invalid_token: bool,
     status: i32,
     headers: Bytes,
 }
@@ -234,7 +235,17 @@ fn link(linker: &mut Linker<Host>) -> Result<(), wasmi::errors::LinkerError> {
         },
     )?;
     linker.func_wrap(ENV, "error_set", |mut c: Context, p: u64| {
-        c.data_mut().frame.failed = p != 0
+        let frame = &mut c.data_mut().frame;
+        frame.failed = p != 0;
+        #[derive(serde::Deserialize)]
+        struct Failure {
+            name: String,
+        }
+        frame.invalid_token = frame
+            .block(p)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Failure>(bytes).ok())
+            .is_some_and(|err| err.name == "ServiceAccountTokenParsing");
     })?;
     linker.func_wrap(ENV, "http_request", http)?;
     linker.func_wrap(ENV, "http_status_code", |c: Context| c.data().frame.status)?;
@@ -291,6 +302,9 @@ impl Runtime {
             .map_err(|_| Error::CoreFailed)?;
         Ok(Self { store, instance })
     }
+    pub fn cancellation(&mut self, receiver: oneshot::Receiver<()>) {
+        self.store.data_mut().cancel = receiver;
+    }
     pub fn call(&mut self, name: &str, input: Bytes) -> Result<Bytes, Error> {
         if input.len() > MAX {
             return Err(Error::InvalidConfig);
@@ -302,6 +316,9 @@ impl Runtime {
             .get_typed_func::<(), i32>(&self.store, name)
             .and_then(|func| func.call(&mut self.store, ()));
         let frame = std::mem::take(&mut self.store.data_mut().frame);
+        if frame.invalid_token {
+            return Err(Error::InvalidToken);
+        }
         if !matches!(status, Ok(0)) || frame.failed {
             return Err(Error::CoreFailed);
         }
