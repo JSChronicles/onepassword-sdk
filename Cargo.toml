@@ -29,6 +29,7 @@ files = ["dep:bytes", "tokio/io-util"]
 server = ["dep:futures-util"]
 
 [dependencies]
+zeroize = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }

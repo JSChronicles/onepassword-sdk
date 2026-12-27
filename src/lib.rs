@@ -21,10 +21,7 @@
 
 use std::fmt;
 
-use reqwest::{
-    Method, Url,
-    header::{AUTHORIZATION, HeaderValue},
-};
+use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -82,7 +79,7 @@ pub struct Vault {
 pub struct Client {
     http: reqwest::Client,
     base: Url,
-    authorization: HeaderValue,
+    token: std::sync::Arc<zeroize::Zeroizing<String>>,
     retries: u8,
 }
 
@@ -246,7 +243,7 @@ impl Client {
         Ok(RequestBuilder(
             self.http
                 .request(method, url)
-                .header(AUTHORIZATION, self.authorization.clone()),
+                .bearer_auth(self.token.as_str()),
             self.retries,
         ))
     }

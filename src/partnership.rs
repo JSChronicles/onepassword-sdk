@@ -112,3 +112,8 @@ impl PartnershipClient {
         Ok(())
     }
 }
+impl Drop for BillingAccount {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.activation_token);
+    }
+}

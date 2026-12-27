@@ -10,7 +10,7 @@ pub struct OAuthClient {
     http: reqwest::Client,
     base: Url,
     id: String,
-    secret: String,
+    secret: zeroize::Zeroizing<String>,
 }
 
 /// Short-lived credentials. Do not log the access token.
@@ -57,7 +57,7 @@ impl OAuthClient {
             http: config.http()?,
             base,
             id: id.into(),
-            secret: secret.into(),
+            secret: zeroize::Zeroizing::new(secret.to_owned()),
         })
     }
 
@@ -67,7 +67,10 @@ impl OAuthClient {
             .map_err(|_| Error::InvalidHost)?
             .pop_if_empty()
             .extend(["v1", "oauth", operation]);
-        Ok(self.http.post(url).basic_auth(&self.id, Some(&self.secret)))
+        Ok(self
+            .http
+            .post(url)
+            .basic_auth(&self.id, Some(self.secret.as_str())))
     }
 
     /// Request a new access token using the client credentials grant.
@@ -88,5 +91,10 @@ impl OAuthClient {
     pub async fn revoke(&self, token: &str) -> Result<(), Error> {
         send(self.post("revoke")?.form(&[("token", token)])).await?;
         Ok(())
+    }
+}
+impl Drop for AccessToken {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.access_token);
     }
 }

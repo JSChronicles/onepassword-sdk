@@ -146,3 +146,8 @@ impl Download {
         Ok(copied)
     }
 }
+impl Drop for File {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.content);
+    }
+}
