@@ -28,6 +28,7 @@ configuration locally. Accessing an unconfigured service returns
 | Service | Environment variables |
 | --- | --- |
 | Connect | `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` |
+| Service account (optional feature) | `OP_SERVICE_ACCOUNT_TOKEN` |
 | Managed Users and Events | `OP_API_HOST`, `OP_ACCOUNT_ID`, `OP_CLIENT_ID`, `OP_CLIENT_SECRET` |
 | Caller-managed Users and Events | `OP_API_HOST`, `OP_ACCOUNT_ID`, `OP_ACCESS_TOKEN` |
 | Partner billing | `OP_BILLING_HOST`, `OP_PARTNER_TOKEN` |
@@ -48,6 +49,52 @@ deadline. Retry waits start at 200 ms and double to 6.4 seconds. A numeric
 `Retry-After` overrides backoff. Delays above 30 seconds return to the caller.
 Use `error.status()` and `error.retry_after()` to decide what to do next.
 Writes and partially consumed response bodies are never replayed by this policy.
+
+Read `error.request_id()` for a validated request identifier and
+`error.api_code()` for a recognized machine-readable code. Unknown codes
+and free-form messages are discarded. Error responses above 8 KiB omit the
+code. Treat request IDs as support metadata.
+
+### Select the secret backend
+
+`OnePassword::from_env()` reads `OP_SERVICE_ACCOUNT_TOKEN` when the optional
+`service-account` feature is enabled. You can pass it directly with
+`OnePassword::builder().service_account(token).build()?`. The CLI backend
+supports `list_vaults`, `get_vault`, `list_items` and `get_item` using IDs.
+For secret reads it invokes `op read --no-newline` and preserves whitespace.
+It accepts UTF-8 output up to 16 MiB per command, suppresses stderr and
+terminates the child on timeout or cancellation. The HTTP retry policy
+applies only to HTTP clients. If both backends are configured, `secrets()`
+returns `Error::AmbiguousBackend` until you select a backend explicitly.
+
+### Validate and inject configuration
+
+```no_run
+# async fn run(sdk: &onepassword_sdk::OnePassword) -> Result<(), Box<dyn std::error::Error>> {
+let secrets = sdk.secrets()?;
+let entries = [
+    ("PD_TOKEN", "op://Production/PagerDuty/token"),
+    ("JFROG_TOKEN", "op://Production/Artifactory/token"),
+];
+let config = secrets.resolve_config(entries).await?;
+let token = config.get("PD_TOKEN")?;
+let mut child = tokio::process::Command::new("trusted-worker");
+child.env_clear();
+config.apply_to(&mut child);
+// Configure any other required child variables before spawning.
+# Ok(()) }
+```
+
+Keys must be portable environment names and unique ignoring ASCII case.
+Resolution returns all values or an error. The optional `injection` feature
+adds `apply_to`. It sets plaintext values on the child command and leaves
+the parent process unchanged. Avoid logging the command.
+
+For a standalone startup check, call `secrets.validate(references).await`.
+It rejects missing or empty values and returns all failures by zero-based
+input index. This reads and discards the values. A later configuration
+lookup performs fresh reads. Only exact successful references are reused
+within a service account batch.
 
 ### Read several fields together
 
@@ -83,6 +130,22 @@ let matches = items.list_filtered(ItemFilter {
     title: Some("Database"),
     category: Some(Category::Login),
 }).await?;
+# Ok(()) }
+```
+
+To generate a password during creation, use a Connect recipe. The server
+generates and saves the password in the new login.
+
+```no_run
+use onepassword_sdk::{CharacterSet, NewItem, PasswordRecipe};
+# async fn run(items: onepassword_sdk::Items<'_>) -> Result<(), onepassword_sdk::Error> {
+let recipe = PasswordRecipe {
+    length: std::num::NonZeroU16::new(32),
+    character_sets: vec![CharacterSet::Letters, CharacterSet::Digits],
+    exclude_characters: "O0".into(),
+};
+let draft = NewItem::generated_login("Deployment", "worker", recipe);
+let created = items.create(&draft).await?;
 # Ok(()) }
 ```
 
