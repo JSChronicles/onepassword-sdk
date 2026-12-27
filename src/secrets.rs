@@ -97,3 +97,48 @@ impl SecretConfig {
         command.envs(self.0.iter().map(|(key, value)| (key, value.expose())));
     }
 }
+
+/// Startup validation failures keyed by zero-based input position.
+/// Neither references nor resolved values are retained.
+#[derive(Debug)]
+pub struct ValidationErrors(Vec<(usize, Error)>);
+
+impl ValidationErrors {
+    /// Each failing input index and the corresponding API or validation error.
+    pub fn failures(&self) -> &[(usize, Error)] {
+        &self.0
+    }
+}
+
+impl fmt::Display for ValidationErrors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} required secret(s) unavailable", self.0.len())
+    }
+}
+impl std::error::Error for ValidationErrors {}
+
+impl Secrets<'_> {
+    /// Read every required secret, rejecting missing and empty values.
+    /// Whitespace is significant. Successful values are discarded after validation.
+    pub async fn validate<I, S>(&self, references: I) -> Result<(), ValidationErrors>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut failures = Vec::new();
+        for (index, result) in self.resolve_many(references).await.into_iter().enumerate() {
+            match result {
+                Ok(secret) if secret.expose().is_empty() => {
+                    failures.push((index, Error::MissingValue))
+                }
+                Err(error) => failures.push((index, error)),
+                Ok(_) => {}
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(ValidationErrors(failures))
+        }
+    }
+}
