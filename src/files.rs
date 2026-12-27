@@ -55,11 +55,26 @@ impl Client {
         item: &str,
         file: &str,
     ) -> Result<Vec<u8>, Error> {
+        Ok(self
+            .stream_file(vault, item, file)
+            .await?
+            .0
+            .bytes()
+            .await?
+            .to_vec())
+    }
+    /// Start an attachment download without buffering the body.
+    pub async fn stream_file(
+        &self,
+        vault: &str,
+        item: &str,
+        file: &str,
+    ) -> Result<Download, Error> {
         let request = self.request(
             Method::GET,
             &["vaults", vault, "items", item, "files", file, "content"],
         )?;
-        Ok(send(request).await?.bytes().await?.to_vec())
+        Ok(Download(send(request).await?))
     }
 }
 
@@ -93,8 +108,46 @@ impl Files<'_> {
         self.client.get_file(self.vault, self.item, id, false).await
     }
 
+    /// Open an attachment for incremental reading.
+    pub async fn stream(&self, id: &str) -> Result<Download, Error> {
+        self.client.stream_file(self.vault, self.item, id).await
+    }
+
     /// Download one attachment into memory.
     pub async fn download(&self, id: &str) -> Result<Vec<u8>, Error> {
         self.client.download_file(self.vault, self.item, id).await
+    }
+}
+
+/// Incremental response body. Dropping this handle stops reading.
+pub struct Download(reqwest::Response);
+
+impl Download {
+    /// Read the next chunk of confidential bytes, or None at end of file.
+    pub async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, Error> {
+        Ok(self.0.chunk().await?)
+    }
+
+    /// Copy remaining bytes with backpressure. The caller owns flushing and
+    /// cleanup of any partial output on cancellation or failure.
+    pub async fn copy_to<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
+        mut self,
+        writer: &mut W,
+    ) -> Result<u64, Error> {
+        use tokio::io::AsyncWriteExt;
+        let mut copied = 0;
+        while let Some(chunk) = self.chunk().await? {
+            writer
+                .write_all(&chunk)
+                .await
+                .map_err(|e| Error::Write(e.kind()))?;
+            copied += chunk.len() as u64;
+        }
+        Ok(copied)
+    }
+}
+impl Drop for File {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.content);
     }
 }

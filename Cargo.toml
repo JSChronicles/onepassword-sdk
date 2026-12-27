@@ -2,7 +2,7 @@
 name = "onepassword-sdk"
 version = "0.3.0"
 edition = "2024"
-description = "Unofficial asynchronous Rust SDK for the 1Password Connect API"
+description = "Unofficial asynchronous Rust SDK for 1Password Connect, Users, Events and Partnership APIs"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/JSChronicles/onepassword-sdk"
 documentation = "https://docs.rs/onepassword-sdk"
@@ -17,14 +17,25 @@ all-features = true
 
 [features]
 default = ["full", "cli"]
-full = ["items", "files", "server"]
-cli = ["dep:tokio"]
+full = ["injection", "files", "server", "users", "events", "partnership"]
+observability = ["dep:tracing"]
+partnership = []
+events = ["oauth", "dep:futures-util"]
+users = ["oauth", "dep:futures-util"]
+oauth = ["reqwest/form", "tokio/sync"]
+cli = ["tokio/macros","tokio/rt"]
 items = []
-files = []
-server = []
+service-account = ["items", "tokio/process", "tokio/io-util"]
+injection = ["items", "tokio/process"]
+files = ["dep:bytes", "tokio/io-util"]
+server = ["dep:futures-util"]
 
 [dependencies]
-tokio = { version = "1", features = ["macros", "rt"], optional = true }
+zeroize = "1"
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
+bytes = { version = "1", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+tokio = { version = "1", features = ["time"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,8 +51,21 @@ name = "onepassword-sdk"
 required-features = ["cli"]
 
 [[example]]
+name = "service_account"
+required-features = ["service-account"]
+
+[[example]]
+name = "admin"
+required-features = ["users", "events"]
+
+[[example]]
 name = "list_vaults"
 
 [[example]]
 name = "use_token"
 required-features = ["items"]
+
+[[test]]
+name = "service_account"
+harness = false
+required-features = ["service-account"]

@@ -11,7 +11,7 @@ pub struct Item {
     /// Display title.
     pub title: String,
     /// Category such as LOGIN.
-    pub category: String,
+    pub category: crate::Category,
     /// Full item fields, omitted from summaries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
@@ -27,7 +27,7 @@ pub struct Field {
     pub id: String,
     /// Field type such as CONCEALED.
     #[serde(rename = "type")]
-    pub kind: String,
+    pub kind: crate::FieldKind,
     /// Plaintext value if returned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -97,8 +97,8 @@ impl Client {
     }
 }
 
-/// Owned field value with redacted Debug output. The plaintext remains in memory.
-pub struct Secret(String);
+/// Owned field value with redacted Debug output. The owned buffer is zeroized on drop.
+pub struct Secret(pub(crate) String);
 
 impl Secret {
     /// Borrow the plaintext to pass it to another API.
@@ -107,15 +107,16 @@ impl Secret {
     }
 
     /// Transfer ownership of the plaintext without copying it.
-    pub fn into_inner(self) -> String {
-        self.0
+    /// The caller then owns cleanup of the returned string.
+    pub fn into_inner(mut self) -> String {
+        std::mem::take(&mut self.0)
     }
 }
 
 impl Item {
     pub(crate) fn into_secret(self, matches: impl Fn(&Field) -> bool) -> Result<Secret, Error> {
-        let field = super::unique(self.fields.into_iter().filter(matches))?;
-        field.value.map(Secret).ok_or(Error::MissingValue)
+        let mut field = super::unique(self.fields.into_iter().filter(matches))?;
+        field.value.take().map(Secret).ok_or(Error::MissingValue)
     }
 
     /// Find one field by ID. This operates locally on a full item.
@@ -172,8 +173,8 @@ impl Client {
 /// Item operations scoped to a vault. The handle borrows the existing client.
 #[derive(Clone, Copy)]
 pub struct Items<'a> {
-    client: &'a Client,
-    vault: &'a str,
+    pub(crate) client: &'a Client,
+    pub(crate) vault: &'a str,
 }
 
 impl Items<'_> {
@@ -209,16 +210,8 @@ impl Items<'_> {
         username: &str,
         password: &str,
     ) -> Result<Item, Error> {
-        let body = serde_json::json!({
-            "vault": {"id": self.vault},
-            "category": "LOGIN",
-            "title": title,
-            "fields": [
-                {"id":"username", "type":"STRING", "purpose":"USERNAME", "label":"username", "value": username},
-                {"id":"password", "type":"CONCEALED", "purpose":"PASSWORD", "label":"password", "value": password}
-            ]
-        });
-        self.client.create_item(self.vault, &body).await
+        self.create(&crate::NewItem::login(title, username, password))
+            .await
     }
 
     /// Replace only the title, preserving all other fields.
@@ -230,5 +223,22 @@ impl Items<'_> {
     /// Delete an item by ID from this vault.
     pub async fn delete(&self, id: &str) -> Result<(), Error> {
         self.client.delete_item(self.vault, id).await
+    }
+}
+impl Drop for Field {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.value);
+    }
+}
+
+impl zeroize::Zeroize for Secret {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+impl zeroize::ZeroizeOnDrop for Secret {}
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(self);
     }
 }

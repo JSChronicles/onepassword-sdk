@@ -1,5 +1,6 @@
 use super::{Client, Error, json, send};
-use reqwest::{Method, RequestBuilder};
+use crate::RequestBuilder;
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ impl Client {
             .map_err(|_| Error::InvalidHost)?
             .pop_if_empty()
             .push(endpoint);
-        Ok(self.http.get(url))
+        Ok(RequestBuilder(self.http.get(url), self.retries))
     }
 
     /// Check server liveness without transmitting credentials.
@@ -39,6 +40,24 @@ impl Client {
     /// Retrieve metrics in Prometheus text format.
     pub async fn metrics(&self) -> Result<String, Error> {
         Ok(send(self.public_get("metrics")?).await?.text().await?)
+    }
+
+    /// Stream nonempty activity pages until the server returns an empty list.
+    pub fn activity_pages(
+        &self,
+        limit: std::num::NonZeroU32,
+    ) -> impl futures_util::Stream<Item = Result<Vec<Value>, Error>> + '_ {
+        futures_util::stream::try_unfold(0u32, move |offset| async move {
+            let rows = self.activity(limit.get(), offset).await?;
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            let count = u32::try_from(rows.len()).map_err(|_| Error::Decode)?;
+            Ok(Some((
+                rows,
+                offset.checked_add(count).ok_or(Error::Decode)?,
+            )))
+        })
     }
 
     /// Read one authenticated page of API activity. Records may contain private metadata.

@@ -1,4 +1,8 @@
-//! Async access to a 1Password Connect server.
+//! Async access to 1Password Connect, Users, Events and Partnership APIs.
+//!
+//! Use [Client] for Connect. The optional `users` and `events` features expose
+//! `AdminClient` and `oauth::OAuthClient`. The `partnership` feature exposes
+//! `partnership::PartnershipClient` for billing operations.
 //!
 //! ```no_run
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,19 +16,20 @@
 //!
 //! Requests return [Error] on invalid input, transport failures, non-success
 //! status codes and malformed responses. Treat returned data as confidential.
+#![cfg_attr(feature = "full", doc = include_str!("guide.md"))]
 #![deny(missing_docs)]
 
-use std::{fmt, time::Duration};
+use std::fmt;
 
-use reqwest::{
-    Method, RequestBuilder, Response, StatusCode, Url,
-    header::{AUTHORIZATION, HeaderValue},
-};
-use serde::{Deserialize, de::DeserializeOwned};
+use reqwest::{Method, Url};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 #[cfg(feature = "items")]
 mod items;
+
+#[cfg(feature = "items")]
+pub use models::{Category, CharacterSet, FieldKind, ItemFilter, NewItem, PasswordRecipe};
 #[cfg(feature = "items")]
 mod references;
 #[cfg(feature = "items")]
@@ -32,87 +37,30 @@ pub use items::{Field, Item, Items, Secret};
 #[cfg(feature = "files")]
 mod files;
 #[cfg(feature = "files")]
-pub use files::{File, Files};
+pub use files::{Download, File, Files};
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
 pub use server::Health;
 
-/// Failures omit request URLs, tokens and response bodies.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum Error {
-    /// A required environment variable is missing or not valid UTF-8.
-    Environment(&'static str),
-    /// No resource matched the exact name, title or field identifier.
-    NotFound,
-    /// More than one resource matched. Use a unique ID instead.
-    Ambiguous,
-    /// The requested field exists but has no value.
-    MissingValue,
-    /// Expected a field reference with a vault, item, optional section and field.
-    InvalidReference,
-    /// Connect returned a different resource or a title changed during lookup.
-    LookupMismatch,
-    /// The server URL is invalid or uses insecure remote HTTP.
-    InvalidHost,
-    /// The token is empty or contains invalid characters.
-    InvalidToken,
-    /// A resource ID is empty or contains unsupported characters.
-    InvalidId,
-    /// The HTTP client could not send the request or read the response.
-    Transport,
-    /// The server returned a non-success status.
-    Http(StatusCode),
-    /// The response does not match the expected schema.
-    Decode,
-    /// The request exceeded the time limit.
-    Timeout,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Environment(key) => return write!(f, "missing or invalid {key}"),
-            Self::NotFound => "no matching resource",
-            Self::Ambiguous => "multiple matches, use a unique ID",
-            Self::MissingValue => "field has no value",
-            Self::InvalidReference => "invalid or unsupported Connect field reference",
-            Self::LookupMismatch => "Connect response does not match the requested resource",
-            Self::InvalidHost => "expected an HTTPS Connect URL or loopback HTTP URL",
-            Self::InvalidToken => "invalid Connect token",
-            Self::InvalidId => "invalid Connect resource ID",
-            Self::Transport => "Connect transport failure",
-            Self::Http(status) => return write!(f, "Connect returned HTTP {status}"),
-            Self::Decode => "unexpected Connect response",
-            Self::Timeout => "Connect request timed out",
-        })
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl Error {
-    /// HTTP status, if the server returned a non-success response.
-    pub fn status(&self) -> Option<StatusCode> {
-        match self {
-            Self::Http(status) => Some(*status),
-            _ => None,
-        }
-    }
-}
-
-impl From<reqwest::Error> for Error {
-    fn from(error: reqwest::Error) -> Self {
-        if error.is_timeout() {
-            Self::Timeout
-        } else if error.is_decode() {
-            Self::Decode
-        } else {
-            Self::Transport
-        }
-    }
-}
+mod error;
+#[cfg(feature = "observability")]
+pub mod observability;
+mod transport;
+pub use error::{ApiCode, Diagnostics, Error};
+pub use transport::ClientConfig;
+use transport::RequestBuilder;
+use transport::json;
+#[cfg(any(
+    feature = "oauth",
+    feature = "partnership",
+    feature = "files",
+    feature = "items",
+    feature = "server"
+))]
+use transport::send;
+#[cfg(feature = "oauth")]
+use transport::server_root;
 
 /// Vault metadata.
 #[derive(Deserialize)]
@@ -131,7 +79,8 @@ pub struct Vault {
 pub struct Client {
     http: reqwest::Client,
     base: Url,
-    authorization: HeaderValue,
+    token: std::sync::Arc<zeroize::Zeroizing<String>>,
+    retries: u8,
 }
 
 macro_rules! redacted_debug {
@@ -144,64 +93,92 @@ macro_rules! redacted_debug {
     )+};
 }
 redacted_debug!(Client, Vault);
+mod builder;
+#[cfg(feature = "service-account")]
+mod service_account;
+#[cfg(feature = "service-account")]
+pub use service_account::ServiceAccount;
+#[cfg(feature = "items")]
+mod secrets;
+#[cfg(feature = "items")]
+pub use secrets::{SecretConfig, Secrets, ValidationErrors};
+#[cfg(feature = "items")]
+mod models;
+pub use builder::{Builder, OnePassword};
+#[cfg(feature = "events")]
+pub mod events;
+#[cfg(feature = "oauth")]
+pub mod oauth;
+#[cfg(feature = "partnership")]
+pub mod partnership;
+#[cfg(feature = "users")]
+pub mod users;
+#[cfg(any(feature = "events", feature = "users"))]
+/// Regional Users and Events API client bound to an account and OAuth access token.
+#[derive(Clone)]
+pub struct AdminClient {
+    auth: auth::Auth,
+    account: String,
+}
+
+#[cfg(any(feature = "events", feature = "users"))]
+mod auth;
+#[cfg(any(feature = "users", feature = "events"))]
+impl AdminClient {
+    async fn client(&self) -> Result<Client, Error> {
+        self.auth.client().await
+    }
+    /// Renew access tokens on demand using the regional OAuth application.
+    pub fn managed(host: &str, account: &str, id: &str, secret: &str) -> Result<Self, Error> {
+        validate_id(account)?;
+        Ok(Self {
+            auth: auth::Auth::managed(host, id, secret, ClientConfig::default())?,
+            account: account.into(),
+        })
+    }
+    /// Supply a trusted regional API root, account ID and raw OAuth access token.
+    pub fn new(host: &str, account: &str, token: &str) -> Result<Self, Error> {
+        validate_id(account)?;
+        Ok(Self {
+            auth: auth::Auth::Fixed(Client::new(host, token)?),
+            account: account.into(),
+        })
+    }
+}
+
+#[cfg(any(feature = "events", feature = "users"))]
+/// One page of results. The token is opaque and may contain sensitive metadata.
+#[derive(Deserialize)]
+pub struct Page<T> {
+    /// Records in this page.
+    pub results: Vec<T>,
+    /// Continuation token, if supplied.
+    pub next_page_token: Option<String>,
+}
+#[cfg(any(feature = "events", feature = "users"))]
+impl<T> fmt::Debug for Page<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Page").finish_non_exhaustive()
+    }
+}
+#[cfg(any(feature = "events", feature = "users"))]
+redacted_debug!(AdminClient);
 #[cfg(feature = "items")]
 redacted_debug!(Item, Field, Secret, Items<'_>);
 #[cfg(feature = "files")]
-redacted_debug!(File, Files<'_>);
+redacted_debug!(Download, File, Files<'_>);
 #[cfg(feature = "server")]
 redacted_debug!(Health);
 
-/// Reusable connection settings. Credentials are supplied at construction time.
-#[derive(Clone, Debug)]
-pub struct ClientConfig {
-    /// Overall request timeout, including the response body. Defaults to 30 seconds.
-    pub timeout: Duration,
-}
-
-impl Default for ClientConfig {
-    fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(30),
-        }
+fn validate_id(id: &str) -> Result<(), Error> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(Error::InvalidId);
     }
-}
-
-impl ClientConfig {
-    /// Read OP_CONNECT_HOST and OP_CONNECT_TOKEN once and build a client.
-    pub fn from_env(&self) -> Result<Client, Error> {
-        let read = |key: &'static str| std::env::var(key).map_err(|_| Error::Environment(key));
-        self.bearer(&read("OP_CONNECT_HOST")?, &read("OP_CONNECT_TOKEN")?)
-    }
-
-    /// Connect to a trusted server root using a raw Connect token.
-    pub fn bearer(&self, host: &str, token: &str) -> Result<Client, Error> {
-        let base = Url::parse(host).map_err(|_| Error::InvalidHost)?;
-        let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(base.scheme() == "https" || (local && base.scheme() == "http"))
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err(Error::InvalidHost);
-        }
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(Error::InvalidToken);
-        }
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::InvalidToken)?;
-        authorization.set_sensitive(true);
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("onepassword-sdk/", env!("CARGO_PKG_VERSION")))
-            .timeout(self.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        Ok(Client {
-            http,
-            base,
-            authorization,
-        })
-    }
+    Ok(())
 }
 
 /// Operations on accessible vaults.
@@ -253,24 +230,30 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder, Error> {
-        if path.iter().any(|id| {
-            id.is_empty()
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        }) {
-            return Err(Error::InvalidId);
+        for id in path {
+            validate_id(id)?;
         }
+        self.endpoint(method, &["v1"], path)
+    }
+
+    fn endpoint(
+        &self,
+        method: Method,
+        prefix: &[&str],
+        path: &[&str],
+    ) -> Result<RequestBuilder, Error> {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .map_err(|_| Error::InvalidHost)?
             .pop_if_empty()
-            .push("v1")
+            .extend(prefix)
             .extend(path);
-        Ok(self
-            .http
-            .request(method, url)
-            .header(AUTHORIZATION, self.authorization.clone()))
+        Ok(RequestBuilder(
+            self.http
+                .request(method, url)
+                .bearer_auth(self.token.as_str()),
+            self.retries,
+        ))
     }
 
     /// List accessible vaults, optionally matching a name exactly.
@@ -295,16 +278,5 @@ fn filtered(request: RequestBuilder, key: &str, term: Option<&str>) -> RequestBu
         None => request,
     }
 }
-
-async fn send(request: RequestBuilder) -> Result<Response, Error> {
-    let response = request.send().await?;
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(Error::Http(response.status()))
-    }
-}
-
-async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
-    Ok(send(request).await?.json().await?)
-}
+#[cfg(any(feature = "users", feature = "events"))]
+mod pagination;
