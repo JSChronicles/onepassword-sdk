@@ -20,6 +20,8 @@ struct State {
     token: Zeroizing<String>,
     timeout: Duration,
     idle: Mutex<Option<Session>>,
+    #[cfg(test)]
+    fixture: Option<fn(serde_json::Value) -> Result<Bytes, Error>>,
 }
 struct Session {
     runtime: Runtime,
@@ -110,11 +112,24 @@ impl Account {
         name: &'static str,
         params: impl Serialize + Send + 'static,
     ) -> Result<Bytes, Error> {
+        #[cfg(test)]
+        if let Some(fixture) = self.0.fixture {
+            return fixture(serde_json::from_slice(&request(Some(7), name, params)?).unwrap());
+        }
         self.run(move |session| {
             let input = request(Some(session.id), name, params)?;
             session.runtime.call("invoke", input)
         })
         .await
+    }
+    #[cfg(test)]
+    pub(super) fn fixture(handler: fn(serde_json::Value) -> Result<Bytes, Error>) -> Self {
+        Self(Arc::new(State {
+            token: Zeroizing::default(),
+            timeout: Duration::ZERO,
+            idle: Mutex::default(),
+            fixture: Some(handler),
+        }))
     }
     pub(crate) fn new(token: Zeroizing<String>, timeout: Duration) -> Result<Self, Error> {
         if !token.starts_with("ops_")
@@ -130,6 +145,8 @@ impl Account {
             token,
             timeout,
             idle: Mutex::new(None),
+            #[cfg(test)]
+            fixture: None,
         })))
     }
 
