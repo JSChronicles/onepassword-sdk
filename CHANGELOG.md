@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## Unreleased
+
+- Add the opt-in `embedded` service account backend for secrets, vaults,
+  items, attachments and environments. Supply the pinned official module
+  at build time. Live compatibility and redistribution remain under review.
+- Keep the `service-account` CLI backend available. When both features are
+  enabled, specify `op_path` to select the CLI.
+
 ## v0.4.0 (2026-12-27)
 
 ### Features

@@ -14,7 +14,7 @@ for the APIs you use. `OnePassword::from_env()` reads these settings.
 | Authentication method | What you can access | Environment variables |
 | --- | --- | --- |
 | Connect access token | Vaults, items, secrets and files through a Connect server | `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` |
-| Service account token | Read secrets, vaults and items using the official `op` CLI with `service-account` enabled | `OP_SERVICE_ACCOUNT_TOKEN` |
+| Service account token | In-process access with `embedded` or read-only CLI access with `service-account` | `OP_SERVICE_ACCOUNT_TOKEN` |
 | OAuth 2.0 | Users and Events | `OP_API_HOST`, `OP_ACCOUNT_ID`, plus either `OP_CLIENT_ID` and `OP_CLIENT_SECRET` or `OP_ACCESS_TOKEN` |
 | Partnership bearer token | Partner billing accounts | `OP_BILLING_HOST`, `OP_PARTNER_TOKEN` |
 
@@ -26,6 +26,52 @@ credentials. If you set `OP_ACCESS_TOKEN`, it takes precedence and your
 application handles renewal.
 
 ## Service account quick start
+
+### Embedded backend preview
+
+Use the optional `embedded` feature for a self-contained executable. The
+official 1Password core must be supplied **at build time** pending confirmation
+of redistribution rights. Cargo packages omit it. There are no automatic
+downloads. This preview has passed offline tests with the official core.
+Successful live authentication and resource operations still need verification.
+
+[Prepare the pinned module](docs/embedded-core.md#build-and-verify) and set
+`ONEPASSWORD_CORE_PATH` to its absolute path before running Cargo.
+
+```toml
+[dependencies]
+onepassword-sdk = { path = "../onepassword-sdk", default-features = false, features = ["embedded"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+```
+
+Provide `OP_SERVICE_ACCOUNT_TOKEN` from your secret manager at runtime.
+
+```rust
+use onepassword_sdk::{Error, OnePassword};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Error> {
+    let sdk = OnePassword::from_env()?;
+    let password = sdk.secrets()?.resolve("op://Production/Database/password").await?;
+    // Pass password.expose() only to the intended consumer.
+    sdk.account()?.release().await
+}
+```
+
+For explicit credentials use `OnePassword::builder().service_account(token).build()?`.
+The [offline example](examples/preflight.rs) checks the build. The
+[read example](examples/embedded.rs) uses `OP_TEST_REFERENCE`.
+See the [backend guide](docs/embedded-core.md) for limits and updates.
+
+**Migrating from the CLI** — replace `service-account` with `embedded`,
+remove `op_path` and keep the same resolver and runtime token. Replace
+CLI-specific `sdk.service_account()?` calls with `sdk.account()?` and use
+its `vaults()`, `items()` and `environments()` methods. The response schemas
+differ. When both features are enabled, an explicit `op_path` selects the
+CLI. Otherwise the embedded backend takes precedence. The SDK never retries
+a failed embedded operation through a subprocess.
+
+### CLI fallback
 
 Enable the optional `service-account` feature and install the
 [official 1Password CLI v2](https://www.1password.dev/cli/get-started).
@@ -55,15 +101,15 @@ async fn main() -> Result<(), Error> {
 The [service account example](examples/service_account.rs) reads
 `OP_TEST_REFERENCE` without printing the value. Run
 `cargo run --locked --features service-account --example service_account`.
-For both backends, `sdk.secrets()?` provides `resolve`, `resolve_many`,
+For all secret backends, `sdk.secrets()?` provides `resolve`, `resolve_many`,
 `resolve_config` and `validate`. When both are configured, explicitly choose
 `sdk.connect()?.secrets()` or `sdk.service_account()?.secrets()`.
 
-The backend launches a trusted `op` executable for each uncached read. Pin its
+The CLI backend launches a trusted `op` executable for each uncached read. Pin its
 absolute path with `OnePassword::builder().op_path(path)` or use a trusted PATH.
 The SDK passes the token in the child environment and the reference as an
 argument. References may be visible in process listings. The CLI handles cloud
-authentication. Service account operations are read-only.
+authentication. The CLI backend supports reads only.
 
 ## Connect example
 
@@ -91,8 +137,7 @@ run requests concurrently. All network operations are asynchronous.
 | [Partnership](https://www.1password.dev/partnership-api/reference) | 4 to create, get, update the end date and delete billing accounts | `partnership::PartnershipClient` |
 
 These counts cover HTTP operations. They exclude legacy Events v1/v2 and
-the optional CLI-backed service account operations. The SDK does not implement
-native service account authentication. Verify permissions with a test account
+both optional service account backends. Verify permissions with a test account
 before deploying.
 
 ## Cloud APIs
@@ -174,7 +219,9 @@ Ambiguous matches fail. Connect field references support `?attribute=value`,
 use `?attr=size` for an attachment size or
 `client.resolve_attachment("op://Dev/Deploy/key.bin").await?` for a binary
 stream. Connect attachment references use three path components.
-The service account backend passes text references to
+The embedded backend uses the official core parser. For example, the pinned
+parser accepts `?attribute=totp`. Omit `?attribute=value` for an ordinary read.
+The CLI backend passes text references to
 [op read](https://www.1password.dev/cli/reference/commands/read).
 
 Resolution lists accessible vaults, lists the selected vault's item summaries,
@@ -267,6 +314,7 @@ cargo run --locked --example list_vaults
 | `events` | Audit events v3, includes OAuth |
 | `partnership` | Partner billing accounts |
 | `injection` | Apply resolved configuration to a Tokio child command |
+| `embedded` | Optional service account backend with a verified build-time module, includes items |
 | `service-account` | Optional read-only access through the official CLI, includes items |
 | `full` | Enables HTTP API features and injection |
 | `observability` | Optional process-wide counters and tracing, enabled separately |
@@ -323,6 +371,7 @@ cargo test --locked --all-features --test live -- --ignored --exact connect_fiel
 cargo test --locked --all-features --test live -- --ignored --exact connect_attachment
 cargo test --locked --all-features --test live -- --ignored --exact oauth_token
 cargo test --locked --all-features --test live -- --ignored --exact service_account
+cargo test --locked --no-default-features --features embedded --test live -- --ignored --exact embedded_account
 cargo test --locked --all-features --test live -- --ignored --exact users
 cargo test --locked --all-features --test live -- --ignored --exact events
 cargo test --locked --all-features --test live -- --ignored --exact billing
