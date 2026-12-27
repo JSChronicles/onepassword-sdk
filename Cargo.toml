@@ -17,7 +17,7 @@ all-features = true
 
 [features]
 default = ["full", "cli"]
-full = ["items", "files", "server", "users", "events", "partnership"]
+full = ["injection", "files", "server", "users", "events", "partnership"]
 observability = ["dep:tracing"]
 partnership = []
 events = ["oauth", "dep:futures-util"]
@@ -25,6 +25,7 @@ users = ["oauth", "dep:futures-util"]
 oauth = ["reqwest/form", "tokio/sync"]
 cli = ["tokio/macros","tokio/rt"]
 items = []
+injection = ["items", "tokio/process"]
 files = ["dep:bytes", "tokio/io-util"]
 server = ["dep:futures-util"]
 
