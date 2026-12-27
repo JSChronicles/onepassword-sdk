@@ -73,6 +73,12 @@ pub enum Error {
     InvalidHost,
     /// The token is empty or contains invalid characters.
     InvalidToken,
+    /// Multiple secret backends were configured without an explicit selection.
+    AmbiguousBackend,
+    /// The CLI could not be started or its output could not be read.
+    CliUnavailable,
+    /// The CLI returned a failure status. Standard error is suppressed.
+    CliFailed(Option<i32>),
     /// A configuration name is invalid or duplicated, or the value contains NUL.
     InvalidConfig,
     /// A resource ID is empty or contains unsupported characters.
@@ -105,10 +111,13 @@ impl fmt::Display for Error {
             Self::NotFound => "no matching resource",
             Self::Ambiguous => "multiple matches, use a unique ID",
             Self::MissingValue => "field has no value",
-            Self::InvalidReference => "invalid or unsupported Connect field reference",
+            Self::InvalidReference => "invalid or unsupported secret reference",
             Self::LookupMismatch => "API response does not match the requested resource",
             Self::InvalidHost => "expected an HTTPS 1Password URL or loopback HTTP URL",
             Self::InvalidToken => "invalid 1Password token",
+            Self::AmbiguousBackend => "select Connect or a service account explicitly",
+            Self::CliUnavailable => "1Password CLI unavailable",
+            Self::CliFailed(_) => "1Password CLI request failed",
             Self::InvalidConfig => "invalid secret configuration",
             Self::InvalidId => "invalid 1Password resource ID",
             Self::Transport => "1Password transport failure",

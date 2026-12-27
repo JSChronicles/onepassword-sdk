@@ -9,6 +9,9 @@ use std::{
 pub enum Secrets<'a> {
     /// Resolve through a Connect server.
     Connect(&'a Client),
+    #[cfg(feature = "service-account")]
+    /// Resolve through the official CLI.
+    ServiceAccount(&'a crate::ServiceAccount),
 }
 
 /// Named secrets with redacted debug output.
@@ -18,6 +21,13 @@ redacted_debug!(Secrets<'_>, SecretConfig);
 impl OnePassword {
     /// Select the configured secret backend.
     pub fn secrets(&self) -> Result<Secrets<'_>, Error> {
+        #[cfg(feature = "service-account")]
+        if let Ok(service) = self.service_account() {
+            if self.connect().is_ok() {
+                return Err(Error::AmbiguousBackend);
+            }
+            return Ok(service.secrets());
+        }
         Ok(self.connect()?.secrets())
     }
 }
@@ -33,6 +43,8 @@ impl Secrets<'_> {
     /// Resolve a text reference.
     pub async fn resolve(&self, reference: &str) -> Result<Secret, Error> {
         match self {
+            #[cfg(feature = "service-account")]
+            Self::ServiceAccount(client) => client.resolve(reference).await,
             Self::Connect(client) => client.resolve_secret(reference).await,
         }
     }
@@ -44,6 +56,8 @@ impl Secrets<'_> {
         S: AsRef<str>,
     {
         match self {
+            #[cfg(feature = "service-account")]
+            Self::ServiceAccount(client) => client.resolve_many(references).await,
             Self::Connect(client) => client.resolve_many(references).await,
         }
     }
