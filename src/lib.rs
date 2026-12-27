@@ -94,6 +94,8 @@ macro_rules! redacted_debug {
 }
 redacted_debug!(Client, Vault);
 mod builder;
+#[cfg(feature = "embedded")]
+pub mod embedded;
 #[cfg(feature = "service-account")]
 mod service_account;
 #[cfg(feature = "service-account")]

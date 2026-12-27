@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["onepassword", "secrets", "connect", "sdk", "async"]
 categories = ["api-bindings", "asynchronous"]
 publish = ["crates-io"]
-include = ["src/**", "examples/**", "tests/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "CHANGELOG.md", "Cargo.lock"]
+include = ["build.rs", "docs/1password-MIT.txt", "docs/embedded-core.md", "src/**", "examples/**", "tests/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "CHANGELOG.md", "Cargo.lock"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -25,12 +25,17 @@ users = ["oauth", "dep:futures-util"]
 oauth = ["reqwest/form", "tokio/sync"]
 cli = ["tokio/macros","tokio/rt"]
 items = []
+embedded = ["items", "dep:wasmi", "dep:sha2", "tokio/rt", "tokio/sync"]
 service-account = ["items", "tokio/process", "tokio/io-util"]
 injection = ["items", "tokio/process"]
 files = ["dep:bytes", "tokio/io-util"]
 server = ["dep:futures-util"]
 
+[build-dependencies]
+sha2 = { version = "0.11", optional = true }
+
 [dependencies]
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate"], optional = true }
 zeroize = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 bytes = { version = "1", optional = true }
