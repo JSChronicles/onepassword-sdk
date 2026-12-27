@@ -36,14 +36,10 @@ fn limits() -> StoreLimits {
 
 /// Validate the compiled-in module without credentials or network access.
 pub async fn preflight() -> Result<(), Error> {
-    tokio::task::spawn_blocking(|| {
-        let mut runtime=host::Runtime::new(true)?;
-        runtime.call("invoke",zeroize::Zeroizing::new(br#"{"invocation":{"parameters":{"name":"ValidateSecretReference","parameters":{"secret_reference":"op://Vault/Item/password"}}}}"#.to_vec()))?;
-        Ok(())
-    })
-    .await
-    .map_err(|_| Error::CoreFailed)?
+    validate_reference("op://Vault/Item/password").await
 }
+mod secrets;
+pub use secrets::validate_reference;
 
 #[cfg(test)]
 mod tests {

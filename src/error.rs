@@ -36,7 +36,7 @@ pub enum ApiCode {
 }
 
 /// Selected metadata from a failed request. Debug output omits the request ID.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Diagnostics {
     pub(crate) request_id: Option<String>,
     pub(crate) code: Option<ApiCode>,
@@ -50,7 +50,7 @@ impl fmt::Debug for Diagnostics {
 }
 
 /// Failures omit request URLs, tokens and response bodies.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Error {
     /// A required environment variable is missing or not valid UTF-8.
