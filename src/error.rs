@@ -73,6 +73,10 @@ pub enum Error {
     InvalidHost,
     /// The token is empty or contains invalid characters.
     InvalidToken,
+    /// The build did not include the pinned service account core.
+    CoreUnavailable,
+    /// The embedded core trapped or rejected the operation.
+    CoreFailed,
     /// Multiple secret backends were configured without an explicit selection.
     AmbiguousBackend,
     /// The CLI could not be started or its output could not be read.
@@ -115,6 +119,8 @@ impl fmt::Display for Error {
             Self::LookupMismatch => "API response does not match the requested resource",
             Self::InvalidHost => "expected an HTTPS 1Password URL or loopback HTTP URL",
             Self::InvalidToken => "invalid 1Password token",
+            Self::CoreUnavailable => "service account core missing at build time",
+            Self::CoreFailed => "service account operation failed",
             Self::AmbiguousBackend => "select Connect or a service account explicitly",
             Self::CliUnavailable => "1Password CLI unavailable",
             Self::CliFailed(_) => "1Password CLI request failed",
